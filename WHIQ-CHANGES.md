@@ -1067,3 +1067,10 @@ Tests: `tests/mcp-contract/contract.rs` `item26_review_findings_answer_as_they_s
 `crates/mcp/src/answer_cap.rs` tests; `crates/engine/src/cmd/print.rs` `hostile_settings_never_panic_and_cap_pages`; the
 recalculation depth tests, `large_references_count_their_blanks_as_excel_does` and
 `large_references_keep_shapes_and_searches_as_read_whole` in `crates/calc`.
+
+### Item 26, from DeckCraft's blind review (2026-11-28)
+
+The same faults looked for here: the warnings and the renamed files a call adds after the answer rule, the fast path's server_status
+and every error are now held to the rules too (25 of a long list with its total and the file; the answer within 131,072 characters,
+cut by structure and saved whole). Job results come from the same answer path and already were.
+

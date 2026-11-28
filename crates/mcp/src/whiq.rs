@@ -1421,6 +1421,19 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
                     None => v["warnings"] = json!(warnings),
                 }
             }
+            // (item 26, from DeckCraft's blind review: what is added after the rules — the warnings, the renamed files — is held to them
+            // too: 25 of a long list with its total and the file, and the answer within the rule)
+            let dir = b.roots().1;
+            for k in ["warnings", "previous_files_renamed"] {
+                if v.get(k).and_then(Value::as_array).is_some_and(|a| a.len() > crate::answer_cap::LISTED)
+                    && let Value::Object(cut) = crate::answer_cap::listed(json!({ k: v[k].take() }), name, dir.as_deref())
+                {
+                    for (kk, vv) in cut {
+                        v[kk] = vv;
+                    }
+                }
+            }
+            let v = crate::answer_cap::cap(v, name, dir.as_deref(), "");
             let mut r = ToolResult::json(&v);
             if let Some((key, text)) = big {
                 if let Some(s) = r.structured.as_mut().and_then(Value::as_object_mut) {
