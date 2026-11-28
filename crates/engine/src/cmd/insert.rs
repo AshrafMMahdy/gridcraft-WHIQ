@@ -318,6 +318,13 @@ fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             }
             next_suffix.insert(key, k);
             taken.insert(n.to_ascii_lowercase());
+            // (item 26, 26.3.1 — blind review: a header made unique by its number could pass Excel's 32,767)
+            if n.len() > gridcraft_functions::MAX_TEXT && n.encode_utf16().count() > gridcraft_functions::MAX_TEXT {
+                return Err(bad(
+                    "insert.table",
+                    format!("the header of column {} would be {} characters with the number that tells it from an equal one; an Excel cell holds at most 32,767 — shorten the header", c - r.start.col + 1, n.encode_utf16().count()),
+                ));
+            }
             // Headers are text.
             sh.set_value(CellRef::new(r.start.row, c), gridcraft_core::Value::text(n.as_str()));
             names.push(n);
@@ -1309,7 +1316,7 @@ fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
     let id =
         any_param(p, "id").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok()).ok_or_else(|| bad("shape.setText", "`id` must be a text box id"))?;
     let text = str_param(p, "text").ok_or_else(|| bad("shape.setText", "`text` must be a string"))?;
-    if text.chars().nth(SHAPE_TEXT_MAX_CHARS).is_some() {
+    if text.encode_utf16().count() > SHAPE_TEXT_MAX_CHARS {
         return Err(bad("shape.setText", "`text` is longer than 32,767 characters"));
     }
     let d = s.doc()?;
@@ -1456,8 +1463,13 @@ fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
             st.font.color = Color::Theme(10, 0);
             st.font.underline = Underline::Single;
         });
+        // (item 26, 26.3.1 — blind review: a link's text went in whole, past Excel's 32,767)
+        let written = text.clone().or_else(|| cx.wb.sheet(sheet).is_some_and(|sh| sh.value(at).is_empty()).then(|| target.clone()));
+        if let Some(t) = &written {
+            super::edit::text_fits_cell(t, &cx.wb, sheet, at)?;
+        }
         let sh = cx.sheet_mut(sheet)?;
-        if let Some(t) = text.clone().or_else(|| sh.value(at).is_empty().then(|| target.clone())) {
+        if let Some(t) = written {
             sh.set_cell(at, Cell { value: gridcraft_core::Value::text(t.as_str()), formula: None, style: link_style });
         } else {
             sh.set_style(at, link_style);

@@ -269,8 +269,9 @@ pub(crate) fn text_fits_cell(input: &str, wb: &gridcraft_model::Workbook, sheet:
 
 /// `The text for Sheet1!A1 is 40,000 characters long; …` when `input` is longer than a cell holds.
 pub(crate) fn too_long_for_cell(input: &str, wb: &gridcraft_model::Workbook, sheet: usize, at: CellRef) -> Option<String> {
+    // (UTF-16 units, as Excel counts them: an emoji is 2 of the 32,767 — blind review; a byte count is never below it)
     let max = gridcraft_functions::MAX_TEXT;
-    let n = if input.len() <= max { return None } else { input.chars().count() };
+    let n = if input.len() <= max { return None } else { input.encode_utf16().count() };
     if n <= max {
         return None;
     }
@@ -1871,6 +1872,13 @@ mod tests {
         let len = |v: &Json| v["value"].as_str().map_or(0, |t| t.chars().count());
         s.execute("cell.set", json!({"cell": "A1", "input": "é".repeat(32_767)})).unwrap();
         assert_eq!(len(&get(&mut s, "A1")), 32_767, "32,767 characters (not bytes) fit");
+        // UTF-16 units, as Excel counts them: an emoji is 2 (16,384 emoji are 32,768 units)
+        let e = s.execute("cell.set", json!({"cell": "A3", "input": "😀".repeat(16_384)})).unwrap_err().to_string();
+        assert!(e.contains("A3 is 32,768 characters long"), "{e}");
+        s.execute("cell.set", json!({"cell": "A3", "input": "😀".repeat(16_383)})).unwrap();
+        // a link's text and Flash Fill's values are held to it too
+        let e = s.execute("insert.link", json!({"cell": "A4", "target": "https://example.com", "text": "l".repeat(40_000)})).unwrap_err().to_string();
+        assert!(e.contains("A4 is 40,000 characters long"), "{e}");
         let e = s.execute("cell.set", json!({"cell": "A2", "input": "x".repeat(40_000)})).unwrap_err().to_string();
         assert!(e.contains("A2 is 40,000 characters long") && e.contains("at most 32,767") && e.contains("Nothing was written"), "{e}");
         assert_eq!(get(&mut s, "A2")["value"], Json::Null);

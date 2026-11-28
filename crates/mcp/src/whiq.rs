@@ -2324,7 +2324,15 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
     }
     // (item 26, 26.3.1) Excel's 32,767 characters in a cell
     if m.contains("an excel cell holds at most 32,767") {
-        return ToolError::new("invalid_argument", msg, "send the text again in parts, one cell each (write_range takes a row of them)");
+        // (a Replace that makes a cell too long is answered as itself: "in parts" does not fit it — blind review)
+        let next = if m.contains("replacing in") {
+            "replace with shorter text, or only on one `sheet` or with `whole_cell` — nothing was replaced"
+        } else if m.contains("header of column") {
+            "shorten the header, then create the table again"
+        } else {
+            "send the text again in parts, one cell each (write_range takes a row of them)"
+        };
+        return ToolError::new("invalid_argument", msg, next);
     }
     if m.starts_with("cancelled:") || m.contains(": cancelled:") {
         return ToolError::new("cancelled", msg, "the call was stopped as asked and changed nothing; run it again when you need it");

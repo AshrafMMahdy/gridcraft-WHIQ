@@ -464,6 +464,10 @@ pub fn flash_fill(cx: &mut Ctx, sheet: usize, at: CellRef) -> Result<usize> {
             n += 1;
         }
     }
+    // (item 26, 26.3.1 — blind review: a filled value went in whole, past Excel's 32,767)
+    for (c, out) in &writes {
+        crate::cmd::edit::text_fits_cell(out, &cx.wb, sheet, *c)?;
+    }
     let sh = cx.sheet_mut(sheet)?;
     for (c, out) in &writes {
         sh.set_cell(*c, Cell { value: Value::text(out.as_str()), formula: None, style });

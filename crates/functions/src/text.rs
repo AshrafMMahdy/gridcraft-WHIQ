@@ -20,7 +20,7 @@ fn chars(s: &str) -> Vec<char> {
 }
 
 fn check_len(s: String) -> R<Value> {
-    if s.len() > MAX_TEXT && s.chars().count() > MAX_TEXT {
+    if s.len() > MAX_TEXT && s.encode_utf16().count() > MAX_TEXT {
         return Err(CellError::Value);
     }
     text_val(s)
@@ -203,7 +203,7 @@ fn rept(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         return Err(CellError::Value);
     }
     let n = n.trunc();
-    let total = s.chars().count() as f64 * n;
+    let total = s.encode_utf16().count() as f64 * n;
     if total > MAX_TEXT as f64 {
         return Err(CellError::Value);
     }
