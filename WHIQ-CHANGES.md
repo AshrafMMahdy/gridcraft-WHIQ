@@ -1081,7 +1081,8 @@ A cut answer is saved whole in the write root, as written above: an error's and 
 neither the platform (it reads a cut answer from the engine's write root only) nor an agent could reach it. Contract test:
 `a_cut_answer_is_saved_whole_in_the_write_root`.
 
-A call with a progress token gets its first progress note a second after it began, not at once, as in WordCraft, where a note at 0 s went out
-with a quick call's answer and the MCP client, which reads notes after answers, logged it as a progress of a call it no longer
-knew ("Received a progress notification for an unknown token"). Here the ticker had not been seen to do it (the contract test
-`a_quick_call_gets_no_progress_with_its_answer` passes with or without the change); the same rule keeps it from happening.
+A call's heartbeat (the progress note sent when no step is counted) comes first a second after the call began, not at once, as in
+WordCraft, where a heartbeat at 0 s went out with a quick call's answer and the MCP client, which reads notes after answers, logged
+it as a progress of a call it no longer knew ("Received a progress notification for an unknown token"). Here the ticker had not
+been seen to do it (the contract test `a_quick_call_gets_no_progress_with_its_answer` passes with or without the change). A note for a counted step is still sent when the step is done, so one sent just before an answer can still be logged that way;
+the platform reads such a note as the engine being alive (its liveness check, craftSupervisor.ts).

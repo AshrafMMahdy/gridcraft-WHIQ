@@ -999,8 +999,7 @@ fn roundtrip_check_reports_what_a_save_would_keep() {
 fn a_call_with_a_progress_token_gets_progress_notifications() {
     let dir = folder("progress");
     let mut m = start(&dir, &[]);
-    // (item 29.3: 2.5 s, the first beat now comes a second after the call began)
-    let id = m.begin("tools/call", json!({"name": "debug_sleep", "arguments": {"ms": 2500}, "_meta": {"progressToken": "tok-1"}}));
+    let id = m.begin("tools/call", json!({"name": "debug_sleep", "arguments": {"ms": 1500}, "_meta": {"progressToken": "tok-1"}}));
     let r = m.wait(&id);
     assert_eq!(r["result"]["isError"], false, "{r}");
     let notes: Vec<&Value> = m.notifications.iter().filter(|n| n["params"]["progressToken"] == "tok-1").collect();
