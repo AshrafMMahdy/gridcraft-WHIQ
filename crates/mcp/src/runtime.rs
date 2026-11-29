@@ -237,8 +237,10 @@ impl Shared {
         };
         let p = gridcraft_engine::core::progress::current().unwrap_or_default();
         let mut note = lock(&self.note);
+        // (item 29.3: the first beat a second after the call began, not at once — a note at 0 s could go out with a quick call's
+        // answer, and the client, reading notes after answers, took it for a call it no longer knew)
         if note.0 != job {
-            *note = (job, 0.0, None);
+            *note = (job, 0.0, Some(started));
         }
         let now = Instant::now();
         let counted = p.total > 0 && (p.done as f64) > note.1;

@@ -999,7 +999,8 @@ fn roundtrip_check_reports_what_a_save_would_keep() {
 fn a_call_with_a_progress_token_gets_progress_notifications() {
     let dir = folder("progress");
     let mut m = start(&dir, &[]);
-    let id = m.begin("tools/call", json!({"name": "debug_sleep", "arguments": {"ms": 1500}, "_meta": {"progressToken": "tok-1"}}));
+    // (item 29.3: 2.5 s, the first beat now comes a second after the call began)
+    let id = m.begin("tools/call", json!({"name": "debug_sleep", "arguments": {"ms": 2500}, "_meta": {"progressToken": "tok-1"}}));
     let r = m.wait(&id);
     assert_eq!(r["result"]["isError"], false, "{r}");
     let notes: Vec<&Value> = m.notifications.iter().filter(|n| n["params"]["progressToken"] == "tok-1").collect();
@@ -1081,4 +1082,19 @@ fn a_cut_answer_is_saved_whole_in_the_write_root() {
         "the cut error is saved whole in the write root: {}",
         r.to_string().chars().take(400).collect::<String>()
     );
+}
+
+// (item 29.3) A call answered at once gets no progress note sent with its answer: the client reads notes after the answer, and
+// took each for a call it no longer knew ("Received a progress notification for an unknown token").
+#[test]
+fn a_quick_call_gets_no_progress_with_its_answer() {
+    let dir = folder("quick-progress");
+    let mut m = start(&dir, &[]);
+    for i in 0..5 {
+        let id = m.begin("tools/call", json!({"name": "inspect_workbook", "arguments": {}, "_meta": {"progressToken": format!("quick-{i}")}}));
+        let r = m.wait(&id);
+        assert!(r.get("result").is_some(), "{r}");
+    }
+    let notes: Vec<&Value> = m.notifications.iter().filter(|n| n["params"]["progressToken"].as_str().is_some_and(|t| t.starts_with("quick-"))).collect();
+    assert!(notes.is_empty(), "{notes:?}");
 }
