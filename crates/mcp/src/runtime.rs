@@ -870,7 +870,13 @@ pub fn serve(
                     Some(name) if CONTROL_TOOLS.contains(&name.as_str()) => {
                         let r = match name.as_str() {
                             // (item 26, from DeckCraft's blind review: the status is held to the answer rule too)
-                            "server_status" => ToolResult::json(&crate::answer_cap::cap(shared.status(), "server_status", None, "")),
+                            // (item 29.3: its whole copy, when cut, in the write root)
+                            "server_status" => ToolResult::json(&crate::answer_cap::cap(
+                                shared.status(),
+                                "server_status",
+                                gridcraft_engine::file_access::current().and_then(|r| r.write_root().map(std::path::Path::to_path_buf)).as_deref(),
+                                "",
+                            )),
                             "cancel" => {
                                 let mut r = shared.cancel(&args);
                                 // Nothing waits in a queue here (a waiting call is answered busy).

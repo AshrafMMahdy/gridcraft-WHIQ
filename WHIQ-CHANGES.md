@@ -1074,3 +1074,9 @@ The same faults looked for here: the warnings and the renamed files a call adds 
 and every error are now held to the rules too (25 of a long list with its total and the file; the answer within 131,072 characters,
 cut by structure and saved whole). Job results come from the same answer path and already were.
 
+
+### Item 29.3 (2026-11-29)
+
+A cut answer is saved whole in the write root, as written above: an error's and server_status's whole copy went to the system's temp folder, where
+neither the platform (it reads a cut answer from the engine's write root only) nor an agent could reach it. Contract test:
+`a_cut_answer_is_saved_whole_in_the_write_root`.

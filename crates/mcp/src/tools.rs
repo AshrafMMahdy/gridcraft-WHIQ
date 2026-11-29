@@ -34,7 +34,10 @@ impl ToolResult {
     /// WHIQ: a failure with its code, reason and next step.
     pub fn failure(e: &crate::contract::ToolError) -> Self {
         // (item 26, from DeckCraft's blind review: an error is held to the answer rule too — a message can echo what was sent)
-        let sc = crate::answer_cap::cap(json!({"error": e.to_value()}), "error", None, "");
+        // (item 29.3: the whole copy of a cut error goes in the write root, where the platform and the agent can read it — it went to the
+        // system's temp folder)
+        let root = gridcraft_engine::file_access::current().and_then(|r| r.write_root().map(std::path::Path::to_path_buf));
+        let sc = crate::answer_cap::cap(json!({"error": e.to_value()}), "error", root.as_deref(), "");
         let text = if sc.get("result_truncated").is_some() { serde_json::to_string(&sc).unwrap_or_default() } else { e.text() };
         Self { content: vec![json!({"type": "text", "text": text})], is_error: true, structured: Some(sc) }
     }

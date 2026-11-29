@@ -1067,3 +1067,18 @@ fn item26_review_findings_answer_as_they_should() {
     assert_ne!(out.status.code(), Some(101), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--idle-evict-secs is too large"), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+// (item 29.3) A cut answer is saved whole in the write root, where the platform reads it — not in the system's temp folder.
+#[test]
+fn a_cut_answer_is_saved_whole_in_the_write_root() {
+    let dir = folder("cut-root");
+    let mut m = start(&dir, &[]);
+    let r = m.call("open_workbook", json!({"path": format!("{}.xlsx", "x".repeat(300_000))}));
+    let root = dir.to_string_lossy().to_string();
+    let path = r["structuredContent"]["result_truncated"]["full_result_path"].as_str().unwrap_or("").to_string();
+    assert!(
+        path.starts_with(&root) && std::path::Path::new(&path).is_file(),
+        "the cut error is saved whole in the write root: {}",
+        r.to_string().chars().take(400).collect::<String>()
+    );
+}
