@@ -1118,8 +1118,11 @@ listed with the desktop app only, as before.
   `within` says, every match at once, a number to find as its text, and a find looks at the values as shown unless `lookIn` says.
 - **Lifecycle.** `file.open`, `file.openBytes`, `file.new`, `file.build`, `file.save`, `file.saveAs`, `file.close` are refused by
   `execute` and in a batch, naming the tool that does it (the tools give and check the `document` handle).
-- **Batch** takes commands only (`{command, params}`); the `op` shorthand and tool calls in a batch are gone (the same actions under
-  other names). Each operation that fails half way leaves nothing of itself, as a call does (`rolled_back`), also with `keepGoing`.
+- **Batch** takes commands only, in `commands` (`{command, params}`), the name WordCraft and DeckCraft use; `ops`, the `op` shorthand
+  and tool calls in a batch are gone (the same actions under other names), and its description says so. Each operation that fails half way leaves nothing of itself, as a call does (`rolled_back`), also with `keepGoing`.
+- **The files a command reads**: `execute` and `batch` carry `_meta["whiq/files"].commands` — the commands that read a file the call
+  names and the params naming it (`insert.picture`, `data.fromTextCsv`, `data.getData`: `path`), so a supervisor stages those files
+  as it stages a tool's `read` arguments. The contract test checks the list and that each is a command.
 - **`documents_touched`** on every answer that opened, closed, saved or changed a workbook: `{opened, closed, saved: [{document, path}],
   changed}` (from each document's revision and saves, before and after the call). The platform tracks the documents from it.
 - **`would_drop`** (owner, D2 A): `open` of an .xlsx or .xlsm says what a save would drop (the round-trip check, run on open) and how

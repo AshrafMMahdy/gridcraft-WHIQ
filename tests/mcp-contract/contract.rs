@@ -250,7 +250,7 @@ fn answer_size_rule_pages_reads_and_saves_the_rest() {
     assert_eq!(w["offset"], 13);
     // a batch of 4,000 writes: its results list shows 25 (the list rule), the count, and the file that holds every one
     let ops: Vec<Value> = (1..=4000).map(|i| json!({"command": "cell.set", "params": {"cell": format!("A{i}"), "input": format!("row {i} of the long batch")}})).collect();
-    let r = m.ok("batch", json!({"ops": ops}));
+    let r = m.ok("batch", json!({"commands": ops}));
     assert_eq!(r["results"].as_array().map(Vec::len), Some(25), "{}", r.to_string().chars().take(300).collect::<String>());
     assert_eq!(r["results_total"], 4000);
     assert!(r.get("continue_from").is_none() && r.get("truncated").is_none());
@@ -668,7 +668,7 @@ fn panic_half_way_through_a_batch_undoes_the_call() {
     for transactional in [true, false] {
         let e = m.err(
             "batch",
-            json!({"ops": [{"command": "cell.set", "params": {"cell": "A1", "input": "changed"}}, {"command": "range.setValues", "params": {"range": "B1", "values": [[1, 2]]}}, {"command": "debug.panic"}], "transactional": transactional}),
+            json!({"commands": [{"command": "cell.set", "params": {"cell": "A1", "input": "changed"}}, {"command": "range.setValues", "params": {"range": "B1", "values": [[1, 2]]}}, {"command": "debug.panic"}], "transactional": transactional}),
         );
         assert_eq!(e["code"], "internal", "{e}");
         let path = std::path::PathBuf::from(e["recovered_path"].as_str().unwrap());
@@ -677,7 +677,7 @@ fn panic_half_way_through_a_batch_undoes_the_call() {
         assert!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "B1"}}))["value"].is_null(), "{transactional}");
     }
     // The next call starts clean: a batch after it is undone on its own failure only.
-    m.ok("batch", json!({"ops": [{"command": "cell.set", "params": {"cell": "C1", "input": "kept"}}]}));
+    m.ok("batch", json!({"commands": [{"command": "cell.set", "params": {"cell": "C1", "input": "kept"}}]}));
     assert_eq!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "C1"}}))["value"], "kept");
 }
 
@@ -797,6 +797,15 @@ fn annotations() {
     assert_eq!(files("new"), json!({"read": [], "opens": true}));
     assert_eq!(files("build_workbook"), json!({"read": [], "opens": true}));
     assert!(files("save").is_null(), "a save's path is written, not read");
+    // (item 29.8) the commands execute and batch run that read a file the call names, and the params naming it (a supervisor
+    // stages those files); each is a command
+    let cmds = json!({"read": [], "opens": false, "commands": {"insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"]}});
+    assert_eq!(files("execute"), cmds);
+    assert_eq!(files("batch"), cmds);
+    for id in cmds["commands"].as_object().unwrap().keys() {
+        let l = m.ok("list_commands", json!({"search": id}));
+        assert!(l.to_string().contains(&format!("\"{id}\"")), "{id} is a command: {l}");
+    }
     for t in tools {
         for k in t["_meta"]["whiq/files"]["read"].as_array().into_iter().flatten() {
             assert!(t["inputSchema"]["properties"][k.as_str().unwrap()].is_object(), "{}: `{k}` is in its schema", t["name"]);

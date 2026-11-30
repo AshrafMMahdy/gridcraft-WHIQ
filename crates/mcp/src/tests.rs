@@ -784,7 +784,7 @@ fn one_call_writes_a_hundred_thousand_cells() {
     assert_eq!(v["cells"], 100_000);
     assert_eq!(structured(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "CV1000"}}))["value"], 99_999.0);
     // The same block as one operation of a batch.
-    let v = structured(&mut s, "batch", json!({"ops": [{"command": "range.setValues", "params": {"range": "Sheet1!A2001", "values": rows}}]}));
+    let v = structured(&mut s, "batch", json!({"commands": [{"command": "range.setValues", "params": {"range": "Sheet1!A2001", "values": rows}}]}));
     assert_eq!(v["ok"], 1);
     assert_eq!(v["results"][0]["result"]["cells"], 100_000);
     assert_eq!(structured(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "CV3000"}}))["value"], 99_999.0);
@@ -822,7 +822,7 @@ fn a_fifty_operation_batch_runs_in_one_call_as_one_undo_step() {
         ops.push(json!({"command": "cell.set", "params": {"cell": format!("J{n}"), "input": n}}));
     }
     assert_eq!(ops.len(), 50);
-    let v = structured(&mut s, "batch", json!({"ops": ops}));
+    let v = structured(&mut s, "batch", json!({"commands": ops}));
     assert_eq!(v["ran"], 50, "{v}");
     assert_eq!(v["ok"], 50, "{v}");
     assert_eq!(v["failed"], 0);
@@ -847,7 +847,7 @@ fn a_failing_batch_is_rolled_back_unless_keep_going() {
         {"command": "cell.set", "params": {"cell": "not a cell!!", "input": "x"}},
         {"command": "cell.set", "params": {"cell": "C5", "input": "after"}},
     ]);
-    let r = call(&mut s, "batch", json!({"ops": ops}));
+    let r = call(&mut s, "batch", json!({"commands": ops}));
     assert_eq!(r["isError"], true, "{r}");
     let e = &r["structuredContent"]["error"];
     assert_eq!(e["failed_at"], 2, "{e}");
@@ -856,15 +856,15 @@ fn a_failing_batch_is_rolled_back_unless_keep_going() {
     assert_eq!(structured(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "A1"}}))["value"], "before");
     assert!(structured(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "B1"}}))["value"].is_null());
     // keepGoing: the failure is reported and the rest is kept.
-    let v = structured(&mut s, "batch", json!({"ops": ops, "keepGoing": true}));
+    let v = structured(&mut s, "batch", json!({"commands": ops, "keepGoing": true}));
     assert_eq!(v["failed"], 1);
     assert_eq!(v["ok"], 3);
     assert_eq!(v["results"][2]["ok"], false);
     assert_eq!(structured(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "C5"}}))["value"], "after");
     // Commands that open or close documents are their tools', not batched; an unknown command fails.
-    let r = call(&mut s, "batch", json!({"ops": [{"command": "file.open", "params": {"path": "x.xlsx"}}]}));
+    let r = call(&mut s, "batch", json!({"commands": [{"command": "file.open", "params": {"path": "x.xlsx"}}]}));
     assert!(r["structuredContent"]["error"]["reason"].as_str().unwrap().contains("is the tool `open`"), "{r}");
-    let r = call(&mut s, "batch", json!({"ops": [{"command": "range.setValus", "params": {"range": "A1", "values": [[1]]}}]}));
+    let r = call(&mut s, "batch", json!({"commands": [{"command": "range.setValus", "params": {"range": "A1", "values": [[1]]}}]}));
     assert_eq!(r["isError"], true, "{r}");
     let r = call(&mut s, "batch", json!({}));
     assert_eq!(r["structuredContent"]["error"]["code"], "invalid_argument", "{r}");
@@ -907,7 +907,7 @@ fn a_batch_operation_that_fails_half_way_changes_nothing_even_with_keep_going() 
         {"command": "format.range", "params": {"range": "B1", "bold": true, "fontColor": "not a colour"}},
         {"command": "cell.set", "params": {"cell": "C1", "input": "after"}},
     ]);
-    let v = structured(&mut s, "batch", json!({"ops": ops, "keepGoing": true}));
+    let v = structured(&mut s, "batch", json!({"commands": ops, "keepGoing": true}));
     assert_eq!((v["ok"].clone(), v["failed"].clone()), (json!(2), json!(1)), "{v}");
     let e = &v["results"][1]["error"];
     assert_eq!(e["rolled_back"], true, "{e}");
@@ -919,7 +919,7 @@ fn a_batch_operation_that_fails_half_way_changes_nothing_even_with_keep_going() 
     structured(&mut s, "execute", json!({"command": "edit.undo", "params": {}}));
     assert!(structured(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "A1"}}))["value"].is_null());
     // Transactional (the default): the whole batch goes, as before.
-    let r = call(&mut s, "batch", json!({"ops": ops}));
+    let r = call(&mut s, "batch", json!({"commands": ops}));
     assert_eq!(r["structuredContent"]["error"]["rolled_back"], true, "{r}");
     assert!(structured(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "A1"}}))["value"].is_null());
 }
@@ -1131,7 +1131,7 @@ fn coverage_edit_everything_in_one_batch() {
     let v = structured(
         &mut s,
         "batch",
-        json!({"ops": [
+        json!({"commands": [
             {"command": "cell.set", "params": {"cell": "Sales!B2", "input": 15}},
             {"command": "range.setValues", "params": {"range": "Sales!A6", "values": [["Central", 50, 4, "=B6*C6"]]}},
             {"command": "format.range", "params": {"range": "Sales!B2:B6", "italic": true, "fontColor": "#C00000", "numberFormat": "0"}},
@@ -1252,13 +1252,13 @@ fn answers_say_which_documents_a_call_touched() {
     let v = structured(
         &mut s,
         "batch",
-        json!({"ops": [{"command": "cell.set", "params": {"cell": "A2", "input": "y"}}, {"command": "home.bold", "params": {"range": "A1:A2"}}]}),
+        json!({"commands": [{"command": "cell.set", "params": {"cell": "A2", "input": "y"}}, {"command": "home.bold", "params": {"range": "A1:A2"}}]}),
     );
     assert_eq!(v["documents_touched"], json!({"changed": [doc]}), "{v}");
     let v = structured(&mut s, "close", json!({"document": doc, "discard": true}));
     assert_eq!(v["documents_touched"]["closed"], json!([doc]), "{v}");
     // an operation is a command: the old shorthand is refused with the shape to use
-    let r = call(&mut s, "batch", json!({"ops": [{"op": "set", "cell": "A1", "input": 1}]}));
+    let r = call(&mut s, "batch", json!({"commands": [{"op": "set", "cell": "A1", "input": 1}]}));
     assert!(r["structuredContent"]["error"]["reason"].as_str().unwrap().contains("each operation is a command"), "{r}");
     // the tools by the names the agent calls them
     let e = fails(&mut s, "open", json!({"path": "/definitely/not/here.xlsx"}));
@@ -1276,7 +1276,7 @@ fn a_command_that_reads_answers_as_the_read_tool_did() {
     structured(&mut s, "write_range", json!({"range": "A1", "values": rows}));
     let ops: Vec<Value> =
         (1..=40).map(|i| json!({"command": "review.newNote", "params": {"cell": format!("A{i}"), "text": format!("note {i}")}})).collect();
-    structured(&mut s, "batch", json!({"ops": ops}));
+    structured(&mut s, "batch", json!({"commands": ops}));
     let v = structured(&mut s, "execute", json!({"command": "review.listComments", "params": {}}));
     let text = v.to_string();
     assert!(text.contains("note 40") && !text.contains("_total\""), "all forty, not 25 and a file: {}", &text[..400.min(text.len())]);

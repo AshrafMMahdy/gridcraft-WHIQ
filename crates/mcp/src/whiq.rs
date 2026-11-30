@@ -49,6 +49,13 @@ pub(crate) const OPENS_DOCUMENT: &[&str] = &["open_workbook", "new_workbook", "b
 /// the call reads; `opens` says the call opens or starts the document the server works on (the
 /// file of the first `read` argument when one is given). Tools that read no file have no entry.
 pub(crate) fn files_meta(name: &str) -> Option<Value> {
+    // (item 29.8) the commands `execute` and `batch` run that read a file the call names: their parameters naming it, for a
+    // supervisor that stages them (`commands`: command id → the params keys)
+    if matches!(name, "execute_command" | "batch") {
+        return Some(json!({"read": [], "opens": false, "commands": {
+            "insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"]
+        }}));
+    }
     let (read, opens): (&[&str], bool) = match name {
         "open_workbook" => (&["path"], true),
         "new_workbook" | "build_workbook" => (&[], true),
@@ -459,20 +466,17 @@ fn preview_definitions() -> Vec<Value> {
         tool(
             "batch",
             "Batch",
-            "Apply a list of operations in ONE call, in order, as one undo step: any tool that edits the workbook \
-             ({\"tool\": \"write_range\", \"args\": {…}}, or the tool's arguments next to `tool`), any command \
-             ({\"command\": \"home.mergeCenter\", \"params\": {\"range\": \"A1:D1\"}}), or a short `op`: write \
-             (write_range), set (set_cell), format (format_range), merge / unmerge {range, center?}, chart (insert_chart), \
-             conditional_format, validation, table, sort, filter, insert_rows, delete_rows, insert_columns, delete_columns, \
-             add_sheet, rename_sheet, recalculate. Transactional by default: when one fails, the workbook is put back as it \
-             was before the batch (`rolled_back`) and the error says which (`failed_at`, `results`). keepGoing: true runs the \
-             rest past a failure and keeps what worked. Example: {\"ops\": [{\"op\": \"write\", \"range\": \"A1\", \
-             \"values\": [[\"Item\", \"Cost\"], [\"Rent\", 1200]]}, {\"op\": \"format\", \"range\": \"A1:B1\", \
-             \"bold\": true, \"fillColor\": \"#DDEBF7\"}, {\"op\": \"merge\", \"range\": \"D1:F1\"}]}",
+            "Run several commands in ONE call, in order, as one undo step: each operation is {\"command\": id, \"params\": {…}}, the \
+             same as execute runs (list_commands finds the ids and their params). \
+             Transactional by default: when one fails, the workbook is put back as it was before the batch (`rolled_back`) and \
+             the error says which (`failed_at`, `results`). keepGoing: true runs the rest past a failure and keeps what worked; \
+             transactional: false stops at the failure and keeps what ran before it. Example: {\"commands\": [{\"command\": \
+             \"range.setValues\", \"params\": {\"range\": \"A1\", \"values\": [[\"Item\", \"Cost\"], [\"Rent\", 1200]]}}, \
+             {\"command\": \"format.range\", \"params\": {\"range\": \"A1:B1\", \"bold\": true, \"fillColor\": \"#DDEBF7\"}}, \
+             {\"command\": \"home.mergeCenter\", \"params\": {\"range\": \"D1:F1\"}}]}",
             obj(
                 json!({
-                    "ops": {"type": "array", "description": "The operations, in order: {tool, args?} | {op, …args} | {command, params?}", "items": {"type": "object"}},
-                    "commands": {"type": "array", "description": "Same as ops (WordCraft's and DeckCraft's name)", "items": {"type": "object"}},
+                    "commands": {"type": "array", "description": "The operations, in order: {command, params?}", "items": {"type": "object"}},
                     "keepGoing": boolean("Run the rest past a failure and keep what worked (default false)"),
                     "transactional": boolean("Put the workbook back as it was when an operation fails (default true unless keepGoing)"),
                 }),
@@ -1578,12 +1582,12 @@ fn batch_op(b: &mut dyn Backend, op: &Value, warnings: &mut Vec<String>) -> Resu
 /// batch: a list of operations in one call, one undo step, undone as a whole on a failure
 /// (unless keepGoing / transactional: false).
 fn batch(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Value, ToolError> {
-    let ops = a.get("ops").or_else(|| a.get("commands")).and_then(Value::as_array).cloned().unwrap_or_default();
+    let ops = a.get("commands").and_then(Value::as_array).cloned().unwrap_or_default();
     if ops.is_empty() {
         return Err(ToolError::new(
             "invalid_argument",
-            "batch needs `ops`: a list of operations",
-            "pass {\"ops\": [{\"command\": \"range.setValues\", \"params\": {\"range\": \"A1\", \"values\": [[1, 2]]}}, {\"command\": \"format.range\", \"params\": {\"range\": \"A1:B1\", \"bold\": true}}]}",
+            "batch needs `commands`: a list of operations",
+            "pass {\"commands\": [{\"command\": \"range.setValues\", \"params\": {\"range\": \"A1\", \"values\": [[1, 2]]}}, {\"command\": \"format.range\", \"params\": {\"range\": \"A1:B1\", \"bold\": true}}]}",
         ));
     }
     let keep_going = a.get("keepGoing").or_else(|| a.get("keep_going")).and_then(Value::as_bool).unwrap_or(false);

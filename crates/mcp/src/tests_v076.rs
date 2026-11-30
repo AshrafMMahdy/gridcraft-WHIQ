@@ -498,7 +498,7 @@ fn structural_tools_confirm_and_a_sheetless_batch_op_names_the_active_sheet() {
     let r = ok(
         &mut s,
         "batch",
-        json!({"ops": [{"command": "cell.set", "params": {"cell": "B2", "input": 5}}, {"command": "cell.set", "params": {"cell": "Costs!C2", "input": 6}}]}),
+        json!({"commands": [{"command": "cell.set", "params": {"cell": "B2", "input": 5}}, {"command": "cell.set", "params": {"cell": "Costs!C2", "input": 6}}]}),
     );
     let res = r["results"].as_array().unwrap();
     assert!(res[0]["sheet"].is_string(), "{r}");
