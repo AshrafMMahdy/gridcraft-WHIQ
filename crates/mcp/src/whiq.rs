@@ -53,7 +53,7 @@ pub(crate) fn files_meta(name: &str) -> Option<Value> {
     // supervisor that stages them (`commands`: command id → the params keys)
     if matches!(name, "execute_command" | "batch") {
         return Some(json!({"read": [], "opens": false, "commands": {
-            "insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"]
+            "insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"], "pageLayout.background": ["path"]
         }}));
     }
     let (read, opens): (&[&str], bool) = match name {
@@ -533,6 +533,7 @@ fn more_definitions() -> Vec<Value> {
                 json!({
                     "path": string("Destination .pdf (inside the write root). Without it the PDF comes back as base64"),
                     "sheets": enumeration("Which sheets (default: active)", &["active", "all"]),
+                    "sheet": string("The sheet, by name (default: the active one)"),
                     "range": string("Print only this range of the active sheet, e.g. \"A1:H60\""),
                     "paper": enumeration("Paper size", PAPERS),
                     "orientation": enumeration("Page orientation", &["portrait", "landscape"]),
@@ -612,7 +613,8 @@ fn enumeration(desc: &str, values: &[&str]) -> Value {
 pub(crate) fn dispatch_extra(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> {
     match name {
         "render_range" | "render_sheet" => render(b, name, a),
-        "export_pdf" => export_pdf(b, a),
+        // (item 29.8) `sheet`: that sheet's PDF (save's schema has it; it was the active sheet's whatever `sheet` said)
+        "export_pdf" => with_sheet(b, a, |b| export_pdf(b, a)),
         "build_workbook" => {
             let mut p = Value::Object(a.clone());
             // The caller (or --author) is the new workbook's author and last modifier.
@@ -1101,6 +1103,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
     let _ = gridcraft_engine::io::save_policy::take_reports();
     // (item 29.8) what the call does to the open workbooks, from their state before and after it
     let docs_before = b.doc_states();
+    let active_before = b.active_document();
     let r = gridcraft_engine::io::save_policy::allow_overwrite(overwrite, || {
         whole(b, name, "call", |b| {
             if let Some(c) = stamp {
@@ -1121,7 +1124,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
         let _ = b.select_document(&prev);
     }
     let reports = gridcraft_engine::io::save_policy::take_reports();
-    let docs_touched = crate::agent::touched(&docs_before, &b.doc_states());
+    let docs_touched = crate::agent::with_active(crate::agent::touched(&docs_before, &b.doc_states()), active_before, b.active_document());
     match r {
         Ok(v) => {
             if matches!(name, "open_workbook" | "new_workbook" | "build_workbook") {
@@ -1228,7 +1231,14 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
             }
             r
         }
-        Err(e) => ToolResult::failure(&e),
+        // (item 29.8) a failed call names what it did all the same: a batch past a failure keeps the operations before it
+        Err(e) => {
+            let mut r = ToolResult::failure(&e);
+            if let (Some(t), Some(Value::Object(sc))) = (docs_touched, r.structured.as_mut()) {
+                sc.insert("documents_touched".into(), t);
+            }
+            r
+        }
     }
 }
 

@@ -1244,6 +1244,7 @@ fn answers_say_which_documents_a_call_touched() {
     let a = structured(&mut s, "new", json!({}));
     let doc = a["document"].as_str().unwrap().to_string();
     assert!(a["documents_touched"]["opened"].as_array().unwrap().contains(&json!({"document": doc, "path": null})), "a new workbook has no file: {a}");
+    assert_eq!(a["documents_touched"]["active"], json!(doc), "the new workbook is the active one: {a}");
     let v = structured(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "x"}}));
     assert_eq!(v["documents_touched"], json!({"changed": [doc]}), "{v}");
     let v = structured(&mut s, "read_range", json!({"range": "A1"}));
@@ -1260,6 +1261,7 @@ fn answers_say_which_documents_a_call_touched() {
     assert_eq!(v["documents_touched"], json!({"changed": [doc]}), "{v}");
     let v = structured(&mut s, "close", json!({"document": doc, "discard": true}));
     assert_eq!(v["documents_touched"]["closed"], json!([doc]), "{v}");
+    assert_ne!(v["documents_touched"]["active"], json!(doc), "{v}");
     // an operation is a command: the old shorthand is refused with the shape to use
     let r = call(&mut s, "batch", json!({"commands": [{"op": "set", "cell": "A1", "input": 1}]}));
     assert!(r["structuredContent"]["error"]["reason"].as_str().unwrap().contains("each operation is a command"), "{r}");
@@ -1284,4 +1286,41 @@ fn a_command_that_reads_answers_as_the_read_tool_did() {
     let text = v.to_string();
     assert!(text.contains("note 40") && !text.contains("_total\""), "all forty, not 25 and a file: {}", &text[..400.min(text.len())]);
     assert!(v.get("documents_touched").is_none(), "{v}");
+}
+
+// item 29.8 (blind review): the calls that only read are declared for the platform (its Plan mode and read-only advisor) — the commands
+// the read-only tools they replaced ran — and each of them changes no workbook
+#[test]
+fn the_calls_that_only_read_are_declared_and_change_nothing() {
+    let mut s = server();
+    let tools = rpc(&mut s, 1, "tools/list", json!({}));
+    let def = |n: &str| tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == n).cloned().unwrap();
+    assert_eq!(def("execute")["_meta"]["whiq/reads_when"], json!({"command": crate::agent::READ_COMMANDS}));
+    assert_eq!(def("batch")["_meta"]["whiq/reads_when"], json!({"commands[].command": crate::agent::READ_COMMANDS}));
+    assert!(def("execute")["_meta"]["whiq/files"].is_object(), "the files map stays beside it");
+    assert!(def("save")["_meta"].get("whiq/reads_when").is_none());
+    structured(&mut s, "write_range", json!({"range": "A1", "values": [["x", 2], ["y", 3]]}));
+    structured(&mut s, "execute", json!({"command": "review.newNote", "params": {"cell": "A1", "text": "n"}}));
+    structured(&mut s, "save", json!({"path": tmp("reads.xlsx").to_str().unwrap()}));
+    for (cmd, params) in [
+        ("cell.get", json!({"cell": "B1"})),
+        ("formulas.evaluate", json!({"formula": "=B1+B2"})),
+        ("formulas.functions", json!({"search": "SUM"})),
+        ("edit.find", json!({"what": "y"})),
+        ("review.listComments", json!({})),
+    ] {
+        assert!(crate::agent::READ_COMMANDS.contains(&cmd));
+        let v = structured(&mut s, "execute", json!({"command": cmd, "params": params}));
+        assert!(v.get("documents_touched").is_none(), "{cmd} changed the workbook: {v}");
+    }
+    let _ = std::fs::remove_file(tmp("reads.xlsx"));
+}
+
+// item 29.8 (blind review): a batch that fails is undone as a whole: its error says no workbook was touched
+#[test]
+fn a_failed_batch_touched_nothing() {
+    let mut s = server();
+    let r = call(&mut s, "batch", json!({"commands": [{"command": "cell.set", "params": {"cell": "A1", "input": "x"}}, {"command": "sheet.rename", "params": {"sheet": "Nope", "name": "Z"}}]}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(r["structuredContent"].get("documents_touched").is_none(), "{r}");
 }

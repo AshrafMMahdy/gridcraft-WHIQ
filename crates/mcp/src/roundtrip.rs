@@ -174,9 +174,7 @@ fn inventory_within(xml: &[u8], within: &[&str]) -> BTreeMap<String, usize> {
 /// Elements a reader can't see the loss of are left out of the comparison: the package's
 /// bookkeeping (relationships and content types are compared on their own).
 fn compared_xml(name: &str) -> bool {
-    // (item 29.8) docProps/app.xml is the saving app's own record (its name and version, a list of the sheet or slide titles), which
-    // every app writes anew
-    is_xml(name) && !name.ends_with(".rels") && name != "[Content_Types].xml" && !name.eq_ignore_ascii_case("docProps/app.xml")
+    is_xml(name) && !name.ends_with(".rels") && name != "[Content_Types].xml"
 }
 
 /// (item 29.8) The containers with nothing in them, by name: empty, with no attribute but a `count` (`<pageSetUpPr/>`,
@@ -588,6 +586,14 @@ const FORMAT_PARTS: &[&str] = &["xf", "cellXfs", "alignment", "protection", "num
 /// Bookkeeping of the app that saved the file, in the workbook part: Excel's folder the file was last saved in (`x15ac:absPath`,
 /// and the markup-compatibility wrapper Excel puts around it), Excel's pointer to the file's revision in OneDrive or SharePoint
 /// (`xr:revisionPtr`), LibreOffice's own calculation settings.
+/// (item 29.8, blind review M1) The elements of docProps/app.xml the saving app writes for itself, anew on every save (its name and
+/// version, the list of sheet titles and their headings, counts and flags). The others are the user's (Manager, Company,
+/// HyperlinkBase…) and are compared: a save that drops them says so.
+const APP_PROPS_OWN: &[&str] = &[
+    "Application", "AppVersion", "DocSecurity", "ScaleCrop", "HeadingPairs", "TitlesOfParts", "LinksUpToDate", "SharedDoc",
+    "HyperlinksChanged", "HLinks", "TotalTime", "Template", "vector", "variant", "lpstr", "lpwstr", "i4",
+];
+
 const APP_BOOKKEEPING: &[&str] = &[
     "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac",
     "http://schemas.openxmlformats.org/markup-compatibility/2006",
@@ -919,6 +925,10 @@ pub fn compare_readers<A: Read + std::io::Seek, B: Read + std::io::Seek>(before:
                     benign.push(format!("{name}: {} {l} rewritten, every cell format kept", n - m));
                     return None;
                 }
+                if k == "docprops/app.xml" && APP_PROPS_OWN.contains(&l) {
+                    benign.push(format!("{name}: the saving app's own record ({l}) written anew"));
+                    return None;
+                }
                 if k == "xl/workbook.xml" && APP_BOOKKEEPING.iter().any(|ns| el.starts_with(&format!("{{{ns}"))) {
                     benign.push(format!("{name}: the saving app's own bookkeeping ({l}) left out"));
                     return None;
@@ -1071,6 +1081,23 @@ mod tests {
     }
 
     // item 29.8: what a save rewrites without losing anything is not a loss; what it loses still is
+    /// (item 29.8, blind review M1) docProps/app.xml is compared: the user's properties a save drops (Manager, HyperlinkBase) are
+    /// losses; what the saving app writes for itself (its name, version, the sheet titles) is not.
+    #[test]
+    fn the_app_properties_a_save_drops_are_said() {
+        let ct: &[u8] = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#;
+        let app = |inner: &str| format!(r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">{inner}</Properties>"#);
+        let before = app("<Application>Microsoft Excel</Application><AppVersion>16.0300</AppVersion><TitlesOfParts><vt:vector size=\"2\" baseType=\"lpstr\"><vt:lpstr>A</vt:lpstr><vt:lpstr>B</vt:lpstr></vt:vector></TitlesOfParts><Manager>Ann</Manager><HyperlinkBase>https://x</HyperlinkBase>");
+        let own_only = app("<Application>GridCraft</Application>");
+        let kept = app("<Application>GridCraft</Application><Manager>Ann</Manager><HyperlinkBase>https://x</HyperlinkBase>");
+        let pkg = |a: &str| package(&[("[Content_Types].xml", ct), ("docProps/app.xml", a.as_bytes())]);
+        let r = compare(&pkg(&before), &pkg(&own_only)).unwrap();
+        let p = r["problems"].to_string();
+        assert!(p.contains("Manager") && p.contains("HyperlinkBase") && !p.contains("TitlesOfParts") && !p.contains("AppVersion"), "{r}");
+        let r = compare(&pkg(&before), &pkg(&kept)).unwrap();
+        assert_eq!(r["lossless"], true, "the app's own record written anew is no loss: {r}");
+    }
+
     #[test]
     fn rewrites_that_lose_nothing_are_not_losses() {
         let sheet = r#"<sheetPr><pageSetUpPr/></sheetPr><cols><col min="1" max="1" width="10.5"/><col min="2" max="2" width="10.5"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="B1" t="inlineStr"><is><t>a</t></is></c><c r="C1" t="inlineStr"/></row></sheetData>"#;

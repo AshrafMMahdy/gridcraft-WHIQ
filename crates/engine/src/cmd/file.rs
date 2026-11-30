@@ -211,6 +211,8 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.export", "missing `path`"))?.to_string();
+    // WHIQ (item 29.8): a .tsv path asked of the CSV export is tab-separated, under its own name (it was written x.tsv.csv, as CSV)
+    let ext = if ext == "csv" && path.to_ascii_lowercase().ends_with(".tsv") { "tsv" } else { ext };
     let d = s.doc()?;
     let mut wb = (*d.wb).clone();
     if any_param(p, "sheet").is_some() {
@@ -219,13 +221,14 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     let target = if path.ends_with(&format!(".{ext}")) { path.clone() } else { format!("{path}.{ext}") };
     // WHIQ: `range` exports only those cells (the bulk read: read_range with `path`), streamed.
     #[cfg(not(target_arch = "wasm32"))]
-    if ext == "csv"
+    if matches!(ext, "csv" | "tsv")
         && let Some(text) = str_param(p, "range")
     {
         let r = gridcraft_core::RangeRef::parse(text.rsplit('!').next().unwrap_or(text))
             .ok_or_else(|| bad("file.exportCsv", format!("`{text}` is not a range (e.g. A1:L500000)")))?;
         let sh = wb.sheet(wb.active_sheet).ok_or_else(|| bad("file.exportCsv", "no such sheet"))?;
-        let (rows, bytes) = crate::io::export_csv_range(&wb, sh, Some(r), wb.csv_delimiter.unwrap_or(b','), &target)?;
+        let delimiter = if ext == "tsv" { b'\t' } else { wb.csv_delimiter.unwrap_or(b',') };
+        let (rows, bytes) = crate::io::export_csv_range(&wb, sh, Some(r), delimiter, &target)?;
         return Ok(json!({"path": target, "bytes": bytes, "range": r.a1(), "rows": rows, "columns": r.width()}));
     }
     let bytes = crate::io::save_to_path(&wb, &target, None)?;

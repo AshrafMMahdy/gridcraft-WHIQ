@@ -799,7 +799,7 @@ fn annotations() {
     assert!(files("save").is_null(), "a save's path is written, not read");
     // (item 29.8) the commands execute and batch run that read a file the call names, and the params naming it (a supervisor
     // stages those files); each is a command
-    let cmds = json!({"read": [], "opens": false, "commands": {"insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"]}});
+    let cmds = json!({"read": [], "opens": false, "commands": {"insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"], "pageLayout.background": ["path"]}});
     assert_eq!(files("execute"), cmds);
     assert_eq!(files("batch"), cmds);
     for id in cmds["commands"].as_object().unwrap().keys() {

@@ -545,3 +545,22 @@ fn a_filter_on_a_table_is_saved_as_the_tables_filter() {
     assert!(!sheet.contains("<autoFilter"), "no sheet filter over the table: {sheet}");
     let _ = std::fs::remove_file(&path);
 }
+
+/// (item 29.8, blind review L2) save does what its schema says: a .pdf with `sheet` is that sheet's PDF (`sheet` was ignored, the
+/// active sheet printed), and a .tsv of a range is tab-separated under its own name (it was written x.tsv.csv, as CSV).
+#[test]
+fn save_prints_the_sheet_asked_and_writes_tsv() {
+    let mut s = server();
+    ok(&mut s, "build_workbook", json!({"sheets": [{"name": "First", "rows": [["a", 1]]}, {"name": "Second", "rows": [["b", 2], ["c", 3]]}]}));
+    let dir = std::env::temp_dir().join(format!("gc-save-l2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf = dir.join("second.pdf");
+    let v = ok(&mut s, "save", json!({"path": pdf.to_str().unwrap(), "sheet": "Second", "overwrite": true}));
+    assert!(!v.to_string().contains("`sheet`"), "sheet is read: {v}");
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"), "{v}");
+    let tsv = dir.join("part.tsv");
+    let v = ok(&mut s, "save", json!({"path": tsv.to_str().unwrap(), "range": "Second!A1:B2", "overwrite": true}));
+    assert_eq!(std::fs::read_to_string(&tsv).unwrap().lines().next(), Some("b\t2"), "{v}");
+    assert!(!dir.join("part.tsv.csv").exists(), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

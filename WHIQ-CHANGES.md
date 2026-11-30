@@ -1143,6 +1143,17 @@ listed with the desktop app only, as before.
   changed}` (from each document's revision and saves, before and after the call). The platform tracks the documents from it.
   An opened workbook carries its file (`{document, path}`: none for a new one, the saved file for one built with `path`), so a
   supervisor knows which file a document is on from the answer, not from the tool that opened it.
+- **Found by the blind review of item 29.8, fixed:**
+  - `documents_touched.active`: the workbook active after the call, when the call changed which one is (a new or opened workbook, a
+    close that left another active). A supervisor knows which document a call without `document` acts on from the answer.
+  - An error answer carries `documents_touched` too (a call that failed part-way, when it changed something).
+  - `_meta["whiq/reads_when"]` on execute and batch: the commands that only read (`agent::READ_COMMANDS`: cell.get,
+    formulas.evaluate, formulas.functions, edit.find, review.listComments — the commands of the read-only tools they replaced). The
+    platform lets a planning chat and its read-only advisor run them; each is tested to change no workbook.
+  - The `commands` file map lists pageLayout.background (`path`).
+  - The round-trip check on open compares docProps/app.xml: a save that lost Manager or HyperlinkBase said nothing; only Excel's own
+    statistics (application, version, the sheet names list, …) read as not lost.
+  - `save` to a .pdf with `sheet` prints that sheet (it printed the active one); to a .tsv it writes tabs (it wrote commas).
 - **`would_drop`** (owner, D2 A): `open` of an .xlsx or .xlsm says what a save would drop (the round-trip check, run on open) and how
   to proceed in `next_step`; nothing when nothing would. `roundtrip_check` and `list_jobs` (`job_status` without a job_id) are gone.
   The check now reads what a save writes otherwise and loses nothing as not lost: empty containers, default print settings, inline

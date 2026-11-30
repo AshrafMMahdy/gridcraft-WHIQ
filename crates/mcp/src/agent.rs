@@ -113,6 +113,20 @@ pub fn to_internal(name: &str, args: &Value) -> String {
     }
 }
 
+/// (item 29.8) The commands that only read: the ones the read-only tools they replaced ran (get_cell, evaluate_formula,
+/// list_functions, find, list_comments). The platform lets a planning chat and its read-only advisor run them.
+pub const READ_COMMANDS: &[&str] = &["cell.get", "formulas.evaluate", "formulas.functions", "edit.find", "review.listComments"];
+
+/// (item 29.8) `_meta["whiq/reads_when"]`: the values of an argument with which a call only reads (every value at the path one of
+/// them).
+fn reads_when(name: &str) -> Option<Value> {
+    match name {
+        "execute" => Some(json!({"command": READ_COMMANDS})),
+        "batch" => Some(json!({"commands[].command": READ_COMMANDS})),
+        _ => None,
+    }
+}
+
 /// The definitions as `tools/list` answers them.
 pub fn public_definitions(has_ui: bool) -> Vec<Value> {
     let all = crate::whiq::all_definitions();
@@ -129,10 +143,20 @@ pub fn public_definitions(has_ui: bool) -> Vec<Value> {
                 if let Some(desc) = DESCRIPTIONS.iter().find(|(n, _)| *n == name).map(|(_, d)| *d) {
                     d["description"] = json!(desc);
                 }
+                let mut meta = serde_json::Map::new();
                 if let Some(fm) = crate::whiq::files_meta(inner) {
-                    d["_meta"] = json!({"whiq/files": fm});
-                } else if let Some(m) = d.as_object_mut() {
-                    m.remove("_meta");
+                    meta.insert("whiq/files".into(), json!(fm));
+                }
+                // (item 29.8) the calls that only read, for the platform's Plan mode and its read-only advisor
+                if let Some(rw) = reads_when(name) {
+                    meta.insert("whiq/reads_when".into(), rw);
+                }
+                if meta.is_empty() {
+                    if let Some(m) = d.as_object_mut() {
+                        m.remove("_meta");
+                    }
+                } else {
+                    d["_meta"] = Value::Object(meta);
                 }
                 d
             }
@@ -523,6 +547,21 @@ pub fn route(
 }
 
 // ------------------------------------------------------------------ what a call did to the open documents
+
+/// `documents_touched` with the workbook active after the call when it is another than before (`active`): the one a path-less call
+/// acts on next. A read that opens a file for itself (export_markdown of a path) leaves the active one where it was.
+pub fn with_active(t: Option<Value>, before: Option<String>, after: Option<String>) -> Option<Value> {
+    // (a document opened in the place of the one before it under the same handle is a change of the active document too)
+    let opened = |a: &str| t.as_ref().and_then(|t| t["opened"].as_array()).is_some_and(|o| o.iter().any(|d| d["document"] == a));
+    match after.filter(|a| before.as_deref() != Some(a.as_str()) || opened(a)) {
+        Some(a) => {
+            let mut t = t.unwrap_or_else(|| json!({}));
+            t["active"] = json!(a);
+            Some(t)
+        }
+        None => t,
+    }
+}
 
 /// A document's file as an answer names it: absolute (as the platform's staging paths are).
 fn abs_path(p: &str) -> String {
