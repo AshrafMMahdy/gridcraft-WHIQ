@@ -51,12 +51,12 @@ fn fixture(name: &str, copy: &str) -> PathBuf {
 
 fn open(path: &Path) -> (Server, Value) {
     let mut s = server();
-    let v = ok(&mut s, "open_workbook", json!({"path": path.to_str().unwrap()}));
+    let v = ok(&mut s, "open", json!({"path": path.to_str().unwrap()}));
     (s, v)
 }
 
 fn save(s: &mut Server, path: &Path) -> Value {
-    ok(s, "save_workbook", json!({"path": path.to_str().unwrap(), "overwrite": true}))
+    ok(s, "save", json!({"path": path.to_str().unwrap(), "overwrite": true}))
 }
 
 /// One part of a saved package, as text.
@@ -91,7 +91,7 @@ fn sheet<'a>(info: &'a Value, name: &str) -> &'a Value {
 fn vba_code_names_and_the_other_workbook_and_sheet_properties_survive_a_save() {
     let src = fixture("vba-button.xlsm", "codename.xlsm");
     let (mut s, _) = open(&src);
-    ok(&mut s, "set_cell", json!({"cell": "Data!B2", "input": 11}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Data!B2", "input": 11}}));
     let out = dir().join("codename-saved.xlsm");
     save(&mut s, &out);
     let wb = part(&out, "xl/workbook.xml");
@@ -118,7 +118,7 @@ fn vba_code_names_and_the_other_workbook_and_sheet_properties_survive_a_save() {
 fn a_copied_sheet_gets_a_code_name_of_its_own() {
     let src = fixture("vba-button.xlsm", "codename-copy.xlsm");
     let (mut s, _) = open(&src);
-    ok(&mut s, "execute_command", json!({"command": "sheet.move", "params": {"sheet": "Inputs", "to": 2, "copy": true}}));
+    ok(&mut s, "execute", json!({"command": "sheet.move", "params": {"sheet": "Inputs", "to": 2, "copy": true}}));
     let out = dir().join("codename-copy-saved.xlsm");
     save(&mut s, &out);
     let all: Vec<String> = names(&out).into_iter().filter(|n| n.starts_with("xl/worksheets/sheet")).collect();
@@ -136,38 +136,38 @@ fn a_copied_sheet_gets_a_code_name_of_its_own() {
 fn locked_book() -> Server {
     let mut s = server();
     ok(&mut s, "build_workbook", json!({"sheets": [{"name": "A", "rows": [[1]]}, {"name": "B", "rows": [[2]]}, {"name": "Hid", "rows": [[3]]}]}));
-    ok(&mut s, "execute_command", json!({"command": "sheet.hide", "params": {"sheet": "Hid"}}));
-    ok(&mut s, "execute_command", json!({"command": "review.protectWorkbook", "params": {"on": true}}));
+    ok(&mut s, "execute", json!({"command": "sheet.hide", "params": {"sheet": "Hid"}}));
+    ok(&mut s, "execute", json!({"command": "review.protectWorkbook", "params": {"on": true}}));
     s
 }
 
 #[test]
 fn a_structure_lock_refuses_every_sheet_change_excel_refuses() {
     let mut s = locked_book();
-    let before = ok(&mut s, "inspect_workbook", json!({}));
+    let before = ok(&mut s, "inspect", json!({}));
     let tries = [
-        ("rename_sheet", json!({"sheet": "A", "name": "Renamed"})),
-        ("add_sheet", json!({"name": "New"})),
-        ("delete_sheet", json!({"sheet": "B"})),
-        ("execute_command", json!({"command": "sheet.move", "params": {"sheet": "A", "to": 1}})),
-        ("execute_command", json!({"command": "sheet.move", "params": {"sheet": "A", "to": 2, "copy": true}})),
-        ("execute_command", json!({"command": "sheet.hide", "params": {"sheet": "B"}})),
-        ("execute_command", json!({"command": "sheet.unhide", "params": {"sheet": "Hid"}})),
-        ("execute_command", json!({"command": "sheet.tabColor", "params": {"sheet": "A", "color": "#FF0000"}})),
+        ("execute", json!({"command": "sheet.rename", "params": {"sheet": "A", "name": "Renamed"}})),
+        ("execute", json!({"command": "home.insertSheet", "params": {"name": "New"}})),
+        ("execute", json!({"command": "home.deleteSheet", "params": {"sheet": "B"}})),
+        ("execute", json!({"command": "sheet.move", "params": {"sheet": "A", "to": 1}})),
+        ("execute", json!({"command": "sheet.move", "params": {"sheet": "A", "to": 2, "copy": true}})),
+        ("execute", json!({"command": "sheet.hide", "params": {"sheet": "B"}})),
+        ("execute", json!({"command": "sheet.unhide", "params": {"sheet": "Hid"}})),
+        ("execute", json!({"command": "sheet.tabColor", "params": {"sheet": "A", "color": "#FF0000"}})),
     ];
     for (tool, args) in tries {
         let e = err(&mut s, tool, args.clone());
         assert_eq!(e["code"], "protected", "{tool} {args}: {e}");
     }
-    let after = ok(&mut s, "inspect_workbook", json!({}));
+    let after = ok(&mut s, "inspect", json!({}));
     let shape = |v: &Value| {
         v["sheets"].as_array().unwrap().iter().map(|x| (x["name"].clone(), x["visibility"].clone(), x["tabColor"].clone())).collect::<Vec<_>>()
     };
     assert_eq!(shape(&before), shape(&after));
     // Unprotected, the same calls go through.
-    ok(&mut s, "execute_command", json!({"command": "review.protectWorkbook", "params": {"on": false}}));
-    ok(&mut s, "rename_sheet", json!({"sheet": "A", "name": "Renamed"}));
-    ok(&mut s, "execute_command", json!({"command": "sheet.tabColor", "params": {"sheet": "B", "color": "#FF0000"}}));
+    ok(&mut s, "execute", json!({"command": "review.protectWorkbook", "params": {"on": false}}));
+    ok(&mut s, "execute", json!({"command": "sheet.rename", "params": {"sheet": "A", "name": "Renamed"}}));
+    ok(&mut s, "execute", json!({"command": "sheet.tabColor", "params": {"sheet": "B", "color": "#FF0000"}}));
 }
 
 // ---------------------------------------------------------------- 3. VML-only form controls
@@ -177,7 +177,7 @@ fn an_old_style_form_button_with_no_controls_part_is_kept_and_named() {
     let src = fixture("vba-button.xlsm", "button.xlsm");
     let (mut s, opened) = open(&src);
     assert!(text(&opened).to_lowercase().contains("form control"), "the open says the button is kept: {opened}");
-    ok(&mut s, "set_cell", json!({"cell": "Data!B3", "input": 21}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Data!B3", "input": 21}}));
     let out = dir().join("button-saved.xlsm");
     save(&mut s, &out);
     let data = part(&out, "xl/worksheets/sheet1.xml");
@@ -187,7 +187,7 @@ fn an_old_style_form_button_with_no_controls_part_is_kept_and_named() {
     let v = part(&out, &vml[0]);
     assert!(v.contains("<x:FmlaMacro>[0]!RunReport</x:FmlaMacro>") && v.contains("ObjectType=\"Button\""), "{v}");
     // With a note on the same sheet both are in the one drawing.
-    ok(&mut s, "add_comment", json!({"cell": "Data!A2", "text": "check", "note": true}));
+    ok(&mut s, "execute", json!({"command": "review.newNote", "params": {"cell": "Data!A2", "text": "check"}}));
     let out2 = dir().join("button-note.xlsm");
     save(&mut s, &out2);
     let vml: Vec<String> = names(&out2).into_iter().filter(|n| n.ends_with(".vml")).collect();
@@ -201,7 +201,7 @@ fn an_old_style_form_button_with_no_controls_part_is_kept_and_named() {
 fn sheet_protection_permissions_round_trip() {
     let src = fixture("protected-perms.xlsx", "perms.xlsx");
     let (mut s, _) = open(&src);
-    ok(&mut s, "set_cell", json!({"cell": "Locked!B2", "input": 5}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Locked!B2", "input": 5}}));
     let out = dir().join("perms-saved.xlsx");
     save(&mut s, &out);
     let x = part(&out, "xl/worksheets/sheet1.xml");
@@ -209,7 +209,7 @@ fn sheet_protection_permissions_round_trip() {
     assert!(!p.contains("objects=\"1\"") && !p.contains("scenarios=\"1\""), "objects and scenarios stay editable: {p}");
     assert!(p.contains("insertHyperlinks=\"0\"") && p.contains("pivotTables=\"0\"") && p.contains("formatCells=\"0\""), "{p}");
     // A sheet protected with the defaults protects objects and scenarios, as Excel does.
-    ok(&mut s, "execute_command", json!({"command": "review.protectSheet", "params": {"sheet": "Open"}}));
+    ok(&mut s, "execute", json!({"command": "review.protectSheet", "params": {"sheet": "Open"}}));
     save(&mut s, &out);
     let x = part(&out, "xl/worksheets/sheet2.xml");
     assert!(x.contains("objects=\"1\"") && x.contains("scenarios=\"1\"") && !x.contains("insertHyperlinks=\"0\""), "{x}");
@@ -221,31 +221,31 @@ fn sheet_protection_permissions_round_trip() {
 fn protection_refusals_say_protected_and_what_can_still_be_edited() {
     let src = fixture("protected-perms.xlsx", "refuse.xlsx");
     let (mut s, _) = open(&src);
-    let e = err(&mut s, "set_cell", json!({"cell": "Locked!A2", "input": "x"}));
+    let e = err(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Locked!A2", "input": "x"}}));
     assert_eq!(e["code"], "protected", "{e}");
     let next = e["next_step"].as_str().unwrap();
     assert!(next.contains("Locked") && next.contains("B2:B4") && next.contains("ask the owner to unprotect"), "{next}");
     let e = err(&mut s, "write_range", json!({"range": "Locked!A3", "values": [["y"]]}));
     assert_eq!(e["code"], "protected", "{e}");
     // An unlocked cell is written.
-    ok(&mut s, "set_cell", json!({"cell": "Locked!B3", "input": 7}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Locked!B3", "input": 7}}));
     // Allow Edit Ranges are named too.
-    ok(&mut s, "execute_command", json!({"command": "review.unprotectSheet", "params": {"sheet": "Locked"}}));
+    ok(&mut s, "execute", json!({"command": "review.unprotectSheet", "params": {"sheet": "Locked"}}));
     ok(
         &mut s,
-        "execute_command",
+        "execute",
         json!({"command": "review.allowEditRanges", "params": {"sheet": "Locked", "action": "add", "title": "Items", "range": "A2:A4"}}),
     );
-    ok(&mut s, "execute_command", json!({"command": "review.protectSheet", "params": {"sheet": "Locked"}}));
-    let e = err(&mut s, "set_cell", json!({"cell": "Locked!A1", "input": "x"}));
+    ok(&mut s, "execute", json!({"command": "review.protectSheet", "params": {"sheet": "Locked"}}));
+    let e = err(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Locked!A1", "input": "x"}}));
     assert!(e["next_step"].as_str().unwrap().contains("Items"), "{e}");
     // The workbook's structure.
-    ok(&mut s, "execute_command", json!({"command": "review.protectWorkbook", "params": {"on": true}}));
-    let e = err(&mut s, "rename_sheet", json!({"sheet": "Open", "name": "Other"}));
+    ok(&mut s, "execute", json!({"command": "review.protectWorkbook", "params": {"on": true}}));
+    let e = err(&mut s, "execute", json!({"command": "sheet.rename", "params": {"sheet": "Open", "name": "Other"}}));
     assert_eq!(e["code"], "protected", "{e}");
     assert!(e["next_step"].as_str().unwrap().contains("ask the owner to unprotect"), "{e}");
     // The readers say so.
-    let info = ok(&mut s, "inspect_workbook", json!({}));
+    let info = ok(&mut s, "inspect", json!({}));
     assert_eq!(info["structureProtected"], true, "{info}");
     let locked = sheet(&info, "Locked");
     assert_eq!(locked["protected"], true);
@@ -276,39 +276,39 @@ fn saving_a_macro_workbook_as_xlsx_warns_that_the_macros_are_dropped() {
 #[test]
 fn a_name_cannot_start_with_a_dot() {
     let mut s = server();
-    ok(&mut s, "new_workbook", json!({}));
+    ok(&mut s, "new", json!({}));
     for bad in ["=.F35", "=SUM(.A1)", "=?X"] {
-        let e = err(&mut s, "set_cell", json!({"cell": "B2", "input": bad}));
+        let e = err(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "B2", "input": bad}}));
         assert_eq!(e["code"], "invalid_argument", "{bad}: {e}");
         assert!(e["reason"].as_str().unwrap().contains("B2"), "the cell is named: {e}");
     }
     // Decimals without a leading zero are numbers, not names.
-    assert_eq!(ok(&mut s, "set_cell", json!({"cell": "B3", "input": "=.5+1"}))["value"], "1.5");
+    assert_eq!(ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "B3", "input": "=.5+1"}}))["value"], "1.5");
 }
 
 #[test]
 fn only_missing_parentheses_are_added_and_only_at_the_end() {
     let mut s = server();
-    ok(&mut s, "new_workbook", json!({}));
-    let v = ok(&mut s, "set_cell", json!({"cell": "A1", "input": "=SUM((1+2"}));
+    ok(&mut s, "new", json!({}));
+    let v = ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "=SUM((1+2"}}));
     assert_eq!(v["corrected_to"], "=SUM((1+2))", "{v}");
     assert_eq!(v["value"], "3");
-    let v = ok(&mut s, "set_cell", json!({"cell": "A2", "input": "=1+2"}));
+    let v = ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "A2", "input": "=1+2"}}));
     assert!(v.get("corrected_to").is_none(), "{v}");
     // The real error is reported where it is, not after a run of added `)`.
-    let e = err(&mut s, "set_cell", json!({"cell": "A3", "input": "=IF(A1>0,\"yes\" \"no\""}));
+    let e = err(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "A3", "input": "=IF(A1>0,\"yes\" \"no\""}}));
     let r = e["reason"].as_str().unwrap();
     assert_eq!(e["code"], "invalid_argument", "{e}");
     assert!(r.contains("character 16") && !r.contains("))"), "{r}");
-    let e = err(&mut s, "set_cell", json!({"cell": "A4", "input": "=SUM(1,2))"}));
+    let e = err(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "A4", "input": "=SUM(1,2))"}}));
     assert!(e["reason"].as_str().unwrap().contains("character 10"), "{e}");
 }
 
 #[test]
 fn formula_writes_say_what_happened() {
     let mut s = server();
-    ok(&mut s, "new_workbook", json!({}));
-    let v = ok(&mut s, "set_cell", json!({"cell": "C1", "input": "=VLOKUP(A1,A1:B3,2,FALSE)"}));
+    ok(&mut s, "new", json!({}));
+    let v = ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C1", "input": "=VLOKUP(A1,A1:B3,2,FALSE)"}}));
     assert!(text(&v["warnings"]).contains("VLOOKUP"), "{v}");
     let v = ok(&mut s, "write_range", json!({"range": "A5", "values": [["=SUM(1,2", "=SUMM(1)"]]}));
     assert!(text(&v).contains("=SUM(1,2)") && text(&v["warnings"]).contains("SUM"), "{v}");
@@ -321,15 +321,15 @@ fn formula_writes_say_what_happened() {
     assert_eq!(e["code"], "invalid_argument");
     // Every syntax refusal is invalid_argument, and evaluate_formula agrees with set_cell.
     for bad in ["=\"abc", "=1+", "=SUM(1,2))", "=.F35", "=#NOPE!"] {
-        let a = err(&mut s, "set_cell", json!({"cell": "D1", "input": bad}));
-        let b = err(&mut s, "evaluate_formula", json!({"formula": bad}));
+        let a = err(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "D1", "input": bad}}));
+        let b = err(&mut s, "execute", json!({"command": "formulas.evaluate", "params": {"formula": bad}}));
         assert_eq!(a["code"], "invalid_argument", "{bad}: {a}");
         assert_eq!(b["code"], "invalid_argument", "{bad}: {b}");
     }
-    let v = ok(&mut s, "evaluate_formula", json!({"formula": "=SUM(1,2"}));
+    let v = ok(&mut s, "execute", json!({"command": "formulas.evaluate", "params": {"formula": "=SUM(1,2"}}));
     assert_eq!(v["corrected_to"], "=SUM(1,2)", "{v}");
     assert_eq!(v["result"], 3.0, "{v}");
-    let v = ok(&mut s, "evaluate_formula", json!({"formula": "=VLOKUP(1,A1:B2,2)"}));
+    let v = ok(&mut s, "execute", json!({"command": "formulas.evaluate", "params": {"formula": "=VLOKUP(1,A1:B2,2)"}}));
     assert!(text(&v["warnings"]).contains("VLOOKUP"), "{v}");
     let v = ok(&mut s, "build_workbook", json!({"sheets": [{"name": "S", "rows": [[1, "=SUMM(A1)"]]}]}));
     assert!(text(&v["warnings"]).contains("SUMM"), "{v}");
@@ -338,10 +338,10 @@ fn formula_writes_say_what_happened() {
 #[test]
 fn an_unknown_function_is_saved_as_a_plain_formula() {
     let mut s = server();
-    ok(&mut s, "new_workbook", json!({}));
+    ok(&mut s, "new", json!({}));
     ok(&mut s, "write_range", json!({"range": "A1", "values": [[1, 2], [3, 4]]}));
-    ok(&mut s, "set_cell", json!({"cell": "C1", "input": "=VLOKUP(A1,A1:B2,2,FALSE)"}));
-    ok(&mut s, "set_cell", json!({"cell": "C2", "input": "=SQRT(A1:A2)"}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C1", "input": "=VLOKUP(A1,A1:B2,2,FALSE)"}}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C2", "input": "=SQRT(A1:A2)"}}));
     let out = dir().join("unknown-fn.xlsx");
     save(&mut s, &out);
     let x = part(&out, "xl/worksheets/sheet1.xml");
@@ -355,7 +355,7 @@ fn an_unknown_function_is_saved_as_a_plain_formula() {
 // ---------------------------------------------------------------- 10–12. charts
 
 fn combo_book(s: &mut Server) {
-    ok(s, "new_workbook", json!({}));
+    ok(s, "new", json!({}));
     ok(s, "write_range", json!({"range": "A1", "values": [["Month", "Sales", "Margin"], ["Jan", 100, 0.2], ["Feb", 150, 0.25], ["Mar", 120, 0.3]]}));
 }
 
@@ -371,7 +371,7 @@ fn inspect_and_markdown_describe_each_chart() {
                     "series": [{"name": "Sales", "values": "B2:B4", "categories": "A2:A4"},
                                {"name": "Margin", "values": "C2:C4", "categories": "A2:A4", "type": "line", "secondary": true}]}]}]}),
     );
-    let info = ok(&mut s, "inspect_workbook", json!({}));
+    let info = ok(&mut s, "inspect", json!({}));
     let ch = &sheet(&info, "Data")["charts"][0];
     assert_eq!(ch["title"], "Sales and margin", "{ch}");
     assert_eq!(ch["anchor"]["cell"], "E2", "{ch}");
@@ -395,20 +395,20 @@ fn insert_chart_makes_a_dual_axis_combo_and_a_series_can_be_moved_to_the_seconda
     combo_book(&mut s);
     let v = ok(
         &mut s,
-        "insert_chart",
-        json!({"range": "A1:C4", "type": "combo", "title": "Dual", "y_title": "Sales", "y2_title": "Margin",
-               "series": [{"type": "column"}, {"type": "line", "secondary": true}]}),
+        "execute",
+        json!({"command": "insert.chart", "params": {"range": "A1:C4", "type": "combo", "title": "Dual", "y_title": "Sales", "y2_title": "Margin",
+               "series": [{"type": "column"}, {"type": "line", "secondary": true}]}}),
     );
     let id = v["chart"].as_u64().unwrap();
-    let info = ok(&mut s, "inspect_workbook", json!({}));
+    let info = ok(&mut s, "inspect", json!({}));
     let ch = &sheet(&info, "Sheet1")["charts"][0];
     assert_eq!(ch["series"][1]["axis"], "secondary", "{ch}");
     assert_eq!(ch["series"][0]["axis"], "primary", "{ch}");
     // An existing chart: one series moved to the secondary axis as a line.
-    let v = ok(&mut s, "insert_chart", json!({"range": "A1:C4", "type": "column", "at": "J2"}));
+    let v = ok(&mut s, "execute", json!({"command": "insert.chart", "params": {"range": "A1:C4", "type": "column", "at": "J2"}}));
     let second = v["chart"].as_u64().unwrap();
-    ok(&mut s, "execute_command", json!({"command": "chart.setSeries", "params": {"chart": second, "series": 2, "secondary": true, "type": "line"}}));
-    let info = ok(&mut s, "inspect_workbook", json!({}));
+    ok(&mut s, "execute", json!({"command": "chart.setSeries", "params": {"chart": second, "series": 2, "secondary": true, "type": "line"}}));
+    let info = ok(&mut s, "inspect", json!({}));
     let ch = sheet(&info, "Sheet1")["charts"].as_array().unwrap().iter().find(|c| c["id"] == second).unwrap().clone();
     assert_eq!(ch["type"], "combo", "{ch}");
     assert_eq!(ch["series"][1]["axis"], "secondary", "{ch}");
@@ -422,7 +422,7 @@ fn insert_chart_makes_a_dual_axis_combo_and_a_series_can_be_moved_to_the_seconda
     assert!(all.matches("<c:valAx>").count() >= 4, "two value axes per chart");
     assert!(all.contains("Margin"), "the secondary axis title");
     let (mut t, _) = open(&out);
-    let info = ok(&mut t, "inspect_workbook", json!({}));
+    let info = ok(&mut t, "inspect", json!({}));
     let first = sheet(&info, "Sheet1")["charts"].as_array().unwrap().iter().find(|c| c["title"] == "Dual").unwrap().clone();
     assert_eq!(first["y2_title"], "Margin", "{first}");
     assert_eq!(first["y_title"], "Sales", "{first}");
@@ -436,7 +436,7 @@ fn insert_chart_makes_a_dual_axis_combo_and_a_series_can_be_moved_to_the_seconda
 fn excel_2010_form_controls_keep_their_drawing_twin() {
     let src = fixture("form-controls-2010.xlsx", "controls.xlsx");
     let (mut s, _) = open(&src);
-    ok(&mut s, "set_cell", json!({"cell": "B2", "input": 21}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "B2", "input": 21}}));
     let out = dir().join("controls-saved.xlsx");
     save(&mut s, &out);
     let sheet = part(&out, "xl/worksheets/sheet1.xml");
@@ -461,7 +461,7 @@ fn excel_2010_form_controls_keep_their_drawing_twin() {
 fn pivot_tables_that_share_a_cache_keep_sharing_it() {
     let src = fixture("pivot-shared-cache.xlsx", "shared-cache.xlsx");
     let (mut s, _) = open(&src);
-    ok(&mut s, "set_cell", json!({"cell": "Data!C2", "input": 11}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Data!C2", "input": 11}}));
     let out = dir().join("shared-cache-saved.xlsx");
     save(&mut s, &out);
     let caches: Vec<String> =
@@ -475,7 +475,7 @@ fn pivot_tables_that_share_a_cache_keep_sharing_it() {
     let again = dir().join("shared-cache-again.xlsx");
     save(&mut t, &again);
     assert_eq!(names(&again).iter().filter(|n| n.starts_with("xl/pivotCache/pivotCacheDefinition") && n.ends_with(".xml")).count(), 1);
-    let info = ok(&mut t, "inspect_workbook", json!({}));
+    let info = ok(&mut t, "inspect", json!({}));
     assert!(text(&info).contains("Pivot2"));
 }
 
@@ -485,17 +485,21 @@ fn pivot_tables_that_share_a_cache_keep_sharing_it() {
 fn structural_tools_confirm_and_a_sheetless_batch_op_names_the_active_sheet() {
     let mut s = server();
     ok(&mut s, "build_workbook", json!({"sheets": [{"name": "Costs", "rows": [["Item"], [1], [2], [3]]}, {"name": "Overview", "rows": [["x"]]}]}));
-    let r = ok(&mut s, "insert_rows", json!({"rows": "2", "sheet": "Costs"}));
+    let r = ok(&mut s, "execute", json!({"command": "home.insertRows", "params": {"rows": "2", "sheet": "Costs"}}));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["sheet"], "Costs", "{r}");
     assert!(r.get("inserted_rows").is_some(), "{r}");
-    let r = ok(&mut s, "delete_rows", json!({"rows": "2", "sheet": "Costs"}));
+    let r = ok(&mut s, "execute", json!({"command": "home.deleteRows", "params": {"rows": "2", "sheet": "Costs"}}));
     assert_eq!(r["ok"], true, "{r}");
     assert!(r.get("deleted_rows").is_some(), "{r}");
-    let r = ok(&mut s, "rename_sheet", json!({"sheet": "Overview", "name": "Summary"}));
+    let r = ok(&mut s, "execute", json!({"command": "sheet.rename", "params": {"sheet": "Overview", "name": "Summary"}}));
     assert_eq!(r["renamed"]["to"], "Summary", "{r}");
     // A batch op with no sheet acts on the active sheet: the result says which, and several sheets warn.
-    let r = ok(&mut s, "batch", json!({"ops": [{"op": "set", "cell": "B2", "value": 5}, {"op": "set", "cell": "Costs!C2", "value": 6}]}));
+    let r = ok(
+        &mut s,
+        "batch",
+        json!({"ops": [{"command": "cell.set", "params": {"cell": "B2", "input": 5}}, {"command": "cell.set", "params": {"cell": "Costs!C2", "input": 6}}]}),
+    );
     let res = r["results"].as_array().unwrap();
     assert!(res[0]["sheet"].is_string(), "{r}");
     assert!(res[1].get("sheet").is_none(), "{r}");
@@ -509,10 +513,10 @@ fn structural_tools_confirm_and_a_sheetless_batch_op_names_the_active_sheet() {
 fn add_sheet_without_a_position_appends_at_the_end() {
     let mut s = server();
     ok(&mut s, "build_workbook", json!({"sheets": [{"name": "Basis", "rows": [[1]]}, {"name": "Findings", "rows": [[2]]}]}));
-    ok(&mut s, "execute_command", json!({"command": "sheet.activate", "params": {"sheet": "Basis"}}));
-    ok(&mut s, "add_sheet", json!({"name": "L1"}));
-    ok(&mut s, "add_sheet", json!({"name": "L2", "before": 0}));
-    let wb = ok(&mut s, "inspect_workbook", json!({}));
+    ok(&mut s, "execute", json!({"command": "sheet.activate", "params": {"sheet": "Basis"}}));
+    ok(&mut s, "execute", json!({"command": "home.insertSheet", "params": {"name": "L1"}}));
+    ok(&mut s, "execute", json!({"command": "home.insertSheet", "params": {"name": "L2", "before": 0}}));
+    let wb = ok(&mut s, "inspect", json!({}));
     let names: Vec<String> = wb["sheets"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap_or_default().to_string()).collect();
     assert_eq!(names, ["L2", "Basis", "Findings", "L1"], "{wb}");
 }

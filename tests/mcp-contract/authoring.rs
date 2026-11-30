@@ -86,7 +86,7 @@ fn build_workbook_with_native_charts() {
     let e = m.err("build_workbook", json!({"sheets": [{"name": "X", "rows": [[1]], "charts": [{"type": "radial"}]}]}));
     assert_eq!(e["code"], "invalid_argument", "{e}");
     assert!(e["reason"].as_str().unwrap().contains("chart 1"), "{e}");
-    assert_eq!(m.ok("inspect_workbook", json!({}))["sheets"][0]["name"], "Sales");
+    assert_eq!(m.ok("inspect", json!({}))["sheets"][0]["name"], "Sales");
 }
 
 /// WHIQ: a scatter chart (the platform's Line-of-Balance: one production line per trade) is a
@@ -124,9 +124,9 @@ fn scatter_charts_are_solid_lines_per_series() {
     let pts = zip_text(&path, "xl/charts/chart2.xml");
     assert!(pts.contains("<a:noFill/>") && pts.contains("<c:symbol val=\"circle\"/>"), "markers only: {pts}");
     // insert_chart: scatter = lines and markers by default; the options reach it.
-    m.ok("insert_chart", json!({"range": "A1:B3", "type": "scatter", "title": "Default", "at": "H2"}));
-    m.ok("insert_chart", json!({"range": "A1:B3", "type": "scatter", "markers": false, "line_width": 1.5, "color": "#E11D48", "at": "H20"}));
-    m.ok("save_workbook", json!({"path": "lob.xlsx"}));
+    m.ok("execute", json!({"command": "insert.chart", "params": {"range": "A1:B3", "type": "scatter", "title": "Default", "at": "H2"}}));
+    m.ok("execute", json!({"command": "insert.chart", "params": {"range": "A1:B3", "type": "scatter", "markers": false, "line_width": 1.5, "color": "#E11D48", "at": "H20"}}));
+    m.ok("save", json!({"path": "lob.xlsx"}));
     let all: Vec<String> = (1..=4).map(|c| zip_text(&path, &format!("xl/charts/chart{c}.xml"))).collect();
     let default = all.iter().find(|x| x.contains("Default")).unwrap();
     assert!(default.contains("cap=\"rnd\"><a:solidFill>") && default.contains("<c:symbol val=\"circle\"/>"), "{default}");
@@ -182,7 +182,7 @@ fn build_workbook_formats_in_one_call() {
     // The WBS codes are text cells, the dates numbers.
     let r = m.ok("read_range", json!({"range": "A3:C3", "formulas": true}));
     assert!(r.to_string().contains("2.10"), "{r}");
-    assert_eq!(m.ok("evaluate_formula", json!({"formula": "=ISTEXT(A3)+ISNUMBER(C3)*2"}))["result"], json!(3.0), "text and a date");
+    assert_eq!(m.ok("execute", json!({"command": "formulas.evaluate", "params": {"formula": "=ISTEXT(A3)+ISNUMBER(C3)*2"}}))["result"], json!(3.0), "text and a date");
     let out = std::process::Command::new(binary()).args(["check", path.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "check: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
@@ -192,13 +192,13 @@ fn recalculate_reports_formulas_and_errors() {
     let dir = folder("recalc");
     let mut m = start(&dir, "Calc");
     m.ok("write_range", json!({"range": "A1", "values": [[2, 3, "=A1*B1", "=A1/0", "=NOPE(1)"]]}));
-    let v = m.ok("recalculate", json!({}));
+    let v = m.ok("execute", json!({"command": "formulas.recalculate", "params": {}}));
     assert_eq!(v["formulas"], 3, "{v}");
     assert_eq!(v["errorCount"], 2);
     let errs: Vec<String> = v["errors"].as_array().unwrap().iter().map(|e| e["error"].as_str().unwrap().to_string()).collect();
     assert!(errs.contains(&"#DIV/0!".to_string()) && errs.contains(&"#NAME?".to_string()), "{errs:?}");
     // The CLI has it too.
-    m.ok("save_workbook", json!({"path": "calc.xlsx"}));
+    m.ok("save", json!({"path": "calc.xlsx"}));
     let out = std::process::Command::new(binary()).args(["recalculate", dir.join("calc.xlsx").to_str().unwrap(), "--json"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -293,22 +293,20 @@ fn in_place_edits_keep_charts_pivots_slicers_and_unmodelled_parts() {
     assert!(before.iter().any(|p| p.starts_with("xl/pivotTables/")) && before.iter().any(|p| p.starts_with("xl/pivotCache/")), "{before:?}");
 
     let mut m = start(&dir, "Editor");
-    m.ok("open_workbook", json!({"path": "customer.xlsx"}));
-    m.ok("set_cell", json!({"cell": "Data!C2", "input": "11"}));
+    m.ok("open", json!({"path": "customer.xlsx"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "Data!C2", "input": "11"}}));
     m.ok("write_range", json!({"range": "Data!E1", "values": [["Note"], ["checked"]]}));
-    m.ok("insert_rows", json!({"rows": "7", "sheet": "Data"}));
-    m.ok("insert_columns", json!({"cols": "H", "sheet": "Data"}));
-    m.ok("delete_rows", json!({"rows": "30", "sheet": "Data"}));
-    m.ok("delete_columns", json!({"cols": "Z", "sheet": "Data"}));
-    m.ok(
-        "conditional_format",
-        json!({"range": "Data!C2:C5", "rule": {"type": "cellIs", "operator": "greaterThan", "value": "8", "preset": "lightRedFill"}}),
+    m.ok("execute", json!({"command": "home.insertRows", "params": {"rows": "7", "sheet": "Data"}}));
+    m.ok("execute", json!({"command": "home.insertColumns", "params": {"cols": "H", "sheet": "Data"}}));
+    m.ok("execute", json!({"command": "home.deleteRows", "params": {"rows": "30", "sheet": "Data"}}));
+    m.ok("execute", json!({"command": "home.deleteColumns", "params": {"cols": "Z", "sheet": "Data"}}));
+    m.ok("execute", json!({"command": "home.conditionalFormat", "params": {"range": "Data!C2:C5", "rule": {"type": "cellIs", "operator": "greaterThan", "value": "8", "preset": "lightRedFill"}}}),
     );
-    m.ok("data_validation", json!({"range": "Data!B2:B5", "type": "list", "formula1": "Bolts,Nuts"}));
-    m.ok("add_sheet", json!({"name": "Summary"}));
-    m.ok("rename_sheet", json!({"sheet": "Summary", "name": "Résumé ملخص"}));
+    m.ok("execute", json!({"command": "data.validation", "params": {"range": "Data!B2:B5", "type": "list", "formula1": "Bolts,Nuts"}}));
+    m.ok("execute", json!({"command": "home.insertSheet", "params": {"name": "Summary"}}));
+    m.ok("execute", json!({"command": "sheet.rename", "params": {"sheet": "Summary", "name": "Résumé ملخص"}}));
     m.ok("write_range", json!({"range": "'Résumé ملخص'!A1", "values": [["Total", "=SUM(Data!C2:C5)"]]}));
-    let v = m.ok("save_workbook", json!({}));
+    let v = m.ok("save", json!({}));
     assert!(v["previous_files_renamed"][0]["previous"].as_str().unwrap().ends_with("OLD_customer.xlsx"), "the original is kept: {v}");
 
     let after = zip_entries(&base);
@@ -348,19 +346,19 @@ fn pivot_and_slicers_survive_open_edit_save_reopen() {
     let book = dir.join("pivot.xlsx");
     std::fs::copy(&src, &book).unwrap();
     let mut m = start(&dir, "Analyst");
-    m.ok("open_workbook", json!({"path": "pivot.xlsx"}));
+    m.ok("open", json!({"path": "pivot.xlsx"}));
     // Edit the source, the slicer and the sheet the PivotTable is on.
-    m.ok("set_cell", json!({"cell": "Data!C2", "input": "100"}));
-    m.ok("execute_command", json!({"command": "sheet.activate", "params": {"sheet": "Pivot"}}));
-    let list = m.ok("execute_command", json!({"command": "slicer.list", "params": {}}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "Data!C2", "input": "100"}}));
+    m.ok("execute", json!({"command": "sheet.activate", "params": {"sheet": "Pivot"}}));
+    let list = m.ok("execute", json!({"command": "slicer.list", "params": {}}));
     let product =
         list["result"]["slicers"].as_array().or(list["slicers"].as_array()).unwrap().iter().find(|x| x["field"] == "Product").cloned().unwrap();
     assert_eq!(product["selected"], json!(["Bolts"]), "{list}");
     assert_eq!(product["pivots"], json!(["Pivot!PivotTable1"]));
-    m.ok("execute_command", json!({"command": "pivot.refresh", "params": {"replace": true}}));
-    m.ok("rename_sheet", json!({"sheet": "Pivot", "name": "Report"}));
-    m.ok("insert_rows", json!({"rows": "20", "sheet": "Report"}));
-    m.ok("save_workbook", json!({}));
+    m.ok("execute", json!({"command": "pivot.refresh", "params": {"replace": true}}));
+    m.ok("execute", json!({"command": "sheet.rename", "params": {"sheet": "Pivot", "name": "Report"}}));
+    m.ok("execute", json!({"command": "home.insertRows", "params": {"rows": "20", "sheet": "Report"}}));
+    m.ok("save", json!({}));
     let parts = zip_entries(&book);
     for want in
         ["xl/pivotTables/pivotTable1.xml", "xl/pivotCache/pivotCacheDefinition1.xml", "xl/pivotCache/pivotCacheRecords1.xml", "docProps/custom.xml"]
@@ -384,13 +382,13 @@ fn pivot_and_slicers_survive_open_edit_save_reopen() {
     // Reopen in a fresh process: the slicers are still connected, then toggle one and save again.
     drop(m);
     let mut m = start(&dir, "Analyst");
-    m.ok("open_workbook", json!({"path": "pivot.xlsx"}));
-    m.ok("execute_command", json!({"command": "sheet.activate", "params": {"sheet": "Report"}}));
-    let list = m.ok("execute_command", json!({"command": "slicer.list", "params": {}}));
+    m.ok("open", json!({"path": "pivot.xlsx"}));
+    m.ok("execute", json!({"command": "sheet.activate", "params": {"sheet": "Report"}}));
+    let list = m.ok("execute", json!({"command": "slicer.list", "params": {}}));
     let slicers = list["result"]["slicers"].as_array().or(list["slicers"].as_array()).cloned().unwrap();
     assert!(slicers.iter().all(|x| x["pivots"] == json!(["Report!PivotTable1"])), "{list}");
-    m.ok("execute_command", json!({"command": "slicer.selectAll", "params": {"slicer": "Product"}}));
-    m.ok("save_workbook", json!({"overwrite": true}));
+    m.ok("execute", json!({"command": "slicer.selectAll", "params": {"slicer": "Product"}}));
+    m.ok("save", json!({"overwrite": true}));
     assert_eq!(cells_of(&book, "Report!B8"), json!([[149.0]]), "every product once the Product slicer is cleared");
     let out = std::process::Command::new(binary()).args(["check", book.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "check: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -459,15 +457,14 @@ fn a_customer_file_edited_in_place_keeps_what_the_edit_did_not_touch() {
     openpyxl_customer(&original);
     let mut m = start(&dir, "Editor");
     // What the engine itself says a save would change: none of these parts any more.
-    let rc = m.ok("roundtrip_check", json!({"path": "customer.xlsx"}));
-    let problems: Vec<String> = rc["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+    let rc = m.ok("open", json!({"path": "customer.xlsx"}));
+    let problems: Vec<String> = rc["would_drop"].as_array().into_iter().flatten().map(|p| p.as_str().unwrap().to_string()).collect();
     for part in ["xl/theme/", "xl/charts/", "xl/drawings/", "workbookProtection", "docProps/core.xml", "colors", "indexedColors", "rgbColor"] {
-        assert!(!problems.iter().any(|p| p.contains(part)), "roundtrip_check still reports {part}: {problems:#?}");
+        assert!(!problems.iter().any(|p| p.contains(part)), "open still says a save would drop {part}: {problems:#?}");
     }
     // Edit one cell and save.
-    m.ok("open_workbook", json!({"path": "customer.xlsx"}));
-    m.ok("set_cell", json!({"cell": "Cost!B2", "input": "99"}));
-    m.ok("save_workbook", json!({"path": "edited.xlsx"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "Cost!B2", "input": "99"}}));
+    m.ok("save", json!({"path": "edited.xlsx"}));
     let edited = dir.join("edited.xlsx");
     // The theme, verbatim: effect styles and the per-script font table.
     let theme = zip_text(&edited, "xl/theme/theme1.xml");
@@ -494,14 +491,14 @@ fn a_customer_file_edited_in_place_keeps_what_the_edit_did_not_touch() {
     // The edit is there, the workbook reads back, and the engine's own diff of the two files finds
     // nothing lost in those parts.
     assert_eq!(cells_of(&edited, "B2:B4"), json!([[99.0], [20.0], [30.0]]));
-    let rc = m.ok("roundtrip_check", json!({"path": "edited.xlsx"}));
-    let problems: Vec<String> = rc["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+    let rc = m.ok("open", json!({"path": "edited.xlsx"}));
+    let problems: Vec<String> = rc["would_drop"].as_array().into_iter().flatten().map(|p| p.as_str().unwrap().to_string()).collect();
     assert!(!problems.iter().any(|p| p.contains("theme") || p.contains("charts/") || p.contains("drawing")), "{problems:#?}");
 
     // Moving the chart's data (a row inserted above it) changes the chart and its anchor: both are
     // written from the model then, references and position following the edit.
-    m.ok("insert_rows", json!({"rows": "1", "sheet": "Cost"}));
-    m.ok("save_workbook", json!({"path": "moved.xlsx"}));
+    m.ok("execute", json!({"command": "home.insertRows", "params": {"rows": "1", "sheet": "Cost"}}));
+    m.ok("save", json!({"path": "moved.xlsx"}));
     let moved = dir.join("moved.xlsx");
     let chart = chart_part_of(&moved);
     assert!(chart.contains("$B$3:$B$5"), "{chart}");

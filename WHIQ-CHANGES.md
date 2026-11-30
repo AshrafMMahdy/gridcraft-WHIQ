@@ -1086,3 +1086,58 @@ WordCraft, where a heartbeat at 0 s went out with a quick call's answer and the 
 it as a progress of a call it no longer knew ("Received a progress notification for an unknown token"). Here the ticker had not
 been seen to do it (the contract test `a_quick_call_gets_no_progress_with_its_answer` passes with or without the change). A note for a counted step is still sent when the step is done, so one sent just before an answer can still be logged that way;
 the platform reads such a note as the engine being alive (its liveness check, craftSupervisor.ts).
+
+## Item 29.8: sixteen tools, every other action a command (2026-11-30)
+
+The owner's tests on the tools (White Hat IQ ledger item 29.8, `docs/ITEM29-OFFICE-CRAFT-TOOLS.md` in the platform): 54 tools became 16
+for the agent — `list_commands`, `execute`, `batch`, `new`, `open`, `save`, `close`, `build_workbook`, `inspect`, `read_range`,
+`write_range`, `export_markdown`, `render`, `server_status`, `job_status`, `cancel` — and two for the platform, marked
+`_meta["whiq/audience"] = "platform"`: `render_preview` (the preview pane) and `evict` (the supervisor frees memory). `screenshot` is
+listed with the desktop app only, as before.
+
+- **Names.** `execute_command`, `new_workbook`, `open_workbook`, `close_workbook`, `inspect_workbook` are `execute`, `new`, `open`,
+  `close`, `inspect`. `save` is one tool: .xlsx / .xlsm / .json save the workbook (Save As), .pdf writes a PDF with page setup (as
+  `export_pdf` did; without `path` and with a PDF setting the PDF comes back in the answer), .csv / .tsv with `range` or `sheet`
+  write that range (as `export_range` did). `render` draws a range (`range`) or the sheet (as `render_range` / `render_sheet`).
+  Errors, job records and notes name the tools by these names (`agent::public_name`). No old name is kept.
+- **Removed, the command does it** (31): set_cell `cell.set`, get_cell `cell.get`, evaluate_formula `formulas.evaluate`, select
+  `selection.set`, format_range `format.range` (a command of the MCP, listed by `list_commands`), insert_chart `insert.chart`,
+  create_table `insert.table`, sort_range `data.sort`, filter `data.filterBy`, undo / redo `edit.undo` / `edit.redo`, recalculate
+  `formulas.recalculate`, list_functions `formulas.functions`, insert_rows / insert_columns / delete_rows / delete_columns
+  `home.insertRows` …, rename_sheet `sheet.rename`, add_sheet `home.insertSheet`, delete_sheet `home.deleteSheet`, conditional_format
+  `home.conditionalFormat`, data_validation `data.validation`, find `edit.find`, find_replace `edit.replace`, add_comment
+  `review.newComment` / `review.newNote`, list_comments `review.listComments`, delete_comment `review.deleteComment`, define_name /
+  delete_name `formulas.defineName` / `formulas.deleteName`, delete_chart `chart.delete`, delete_table `table.convertToRange`. What a
+  tool did more than its command, the command now does (`agent::route`): format.range checked against its schema and run as one undo
+  step; formulas.evaluate takes a formula without its `=`; formulas.functions pages with `offset` / `limit` and reads no workbook;
+  insert.chart reads a chart type in any case and draws a scatter with lines; insert.table takes the first row as the header;
+  data.sort refuses a key that is not a column or an order that is not asc / desc (`invalid_argument`); data.filterBy takes `range`;
+  the row / column commands take a sheet prefix and say what they did; sheet.rename says from and to; home.insertSheet appends at the
+  end; home.deleteSheet and chart.delete need what they delete; table.convertToRange finds the table in any case and `clear: true`
+  clears its cells; the comment commands take `Sheet!A1`; edit.find and edit.replace search the whole workbook unless `sheet` or
+  `within` says, every match at once, a number to find as its text, and a find looks at the values as shown unless `lookIn` says.
+- **Lifecycle.** `file.open`, `file.openBytes`, `file.new`, `file.build`, `file.save`, `file.saveAs`, `file.close` are refused by
+  `execute` and in a batch, naming the tool that does it (the tools give and check the `document` handle).
+- **Batch** takes commands only (`{command, params}`); the `op` shorthand and tool calls in a batch are gone (the same actions under
+  other names). Each operation that fails half way leaves nothing of itself, as a call does (`rolled_back`), also with `keepGoing`.
+- **`documents_touched`** on every answer that opened, closed, saved or changed a workbook: `{opened, closed, saved: [{document, path}],
+  changed}` (from each document's revision and saves, before and after the call). The platform tracks the documents from it.
+- **`would_drop`** (owner, D2 A): `open` of an .xlsx or .xlsm says what a save would drop (the round-trip check, run on open) and how
+  to proceed in `next_step`; nothing when nothing would. `roundtrip_check` and `list_jobs` (`job_status` without a job_id) are gone.
+  The check now reads what a save writes otherwise and loses nothing as not lost: empty containers, default print settings, inline
+  strings moved to the shared table, blank cells with the default look, empty rows, column ranges merged or split and widths by the
+  pixels they draw, cell formats resolved through fonts, fills, borders and number formats (an ARGB colour by its RGB, the automatic
+  colour, a built-in number format by its code, "true" as "1", the font's family and charset hints), `_xlnm._FilterDatabase` names,
+  the calculation chain, parts renamed (by relationship), the default slicer and timeline styles, a pane's selection, a PivotTable's
+  laid-out rows and columns when the cache is refreshed on open, and the saving app's own bookkeeping (Excel's absPath and revision
+  pointer, LibreOffice's settings). Measured on 40 real workbooks: 37 report nothing (3 are text named .xlsx: nothing to check); on
+  the PivotTable fixtures it reports Excel's 2010 PivotTable options (`x14:pivotTableDefinition`, e.g. `hideValuesRow`) and a
+  hidden-items filter on a field of no axis, which a save drops (ledger 29.8.1). The core properties language, revision, category
+  and contentStatus, which a save dropped, are kept now.
+- **Instructions** (`agent::INSTRUCTIONS`) carry what every tool shared (documents and handles, OLD_ copies, the roots, jobs, the
+  command door) and the common commands; each argument keeps one line.
+- **The remote backend** reconnects before it sends on a connection the app closed since the last call (it restarted), instead of
+  sending into it and answering that the app did not answer (`backend::open`); the test `remote_backend_over_tcp` waits for the
+  fake app to hang up (it raced before).
+- Tests: `tests::answers_say_which_documents_a_call_touched`, `roundtrip::tests::what_a_save_writes_otherwise_is_not_a_loss`,
+  contract `open_says_what_a_save_would_drop`; every earlier test rewritten to the tools and commands above, its assertions kept.

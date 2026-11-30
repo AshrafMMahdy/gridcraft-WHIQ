@@ -35,7 +35,7 @@ use crate::backend::{Backend, DocSnapshot};
 use crate::contract::{self, ToolError, code};
 use crate::server::{Server, error_with};
 use crate::tools::ToolResult;
-use crate::whiq::{CONTROL_TOOLS, Eviction, Settings, all_definitions, status_value};
+use crate::whiq::{CONTROL_TOOLS, Eviction, Settings, status_value};
 
 /// How the runtime behaves.
 #[derive(Clone, Debug)]
@@ -220,7 +220,7 @@ impl Shared {
         }
         let paths: Vec<String> = news.iter().filter_map(|e| e["path"].as_str().map(str::to_string)).collect();
         sc.insert("recovered_files".into(), Value::Array(news));
-        let note = format!("work was auto-saved to recovered files: {} (open_workbook on one to continue that work)", paths.join(", "));
+        let note = format!("work was auto-saved to recovered files: {} (open on one to continue that work)", paths.join(", "));
         if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
             content.push(json!({"type": "text", "text": note}));
         }
@@ -415,7 +415,7 @@ impl Shared {
         let state = job_state_name(&j.state);
         let live = (j.state == JobState::Running).then(gridcraft_engine::core::progress::current).flatten();
         let p = if j.state == JobState::Running { live.as_ref() } else { j.progress.as_ref() };
-        let mut v = json!({"job_id": job_name(n), "tool": j.tool, "status": state, "elapsed_ms": elapsed});
+        let mut v = json!({"job_id": job_name(n), "tool": crate::agent::public_name(&j.tool), "status": state, "elapsed_ms": elapsed});
         if let (Some(o), Value::Object(f)) = (v.as_object_mut(), progress_fields(p, &j.tool, j.state == JobState::Done)) {
             o.extend(f);
         }
@@ -450,7 +450,7 @@ impl Shared {
             })
         };
         let current = busy.map(|b| {
-            let mut v = json!({"tool": b.tool, "job_id": job_name(b.job), "elapsed_ms": b.started.elapsed().as_millis() as u64,
+            let mut v = json!({"tool": crate::agent::public_name(&b.tool), "job_id": job_name(b.job), "elapsed_ms": b.started.elapsed().as_millis() as u64,
                 "cancelling": gridcraft_engine::core::cancel::pending()});
             if let (Some(o), Value::Object(f)) =
                 (v.as_object_mut(), progress_fields(gridcraft_engine::core::progress::current().as_ref(), &b.tool, false))
@@ -519,7 +519,7 @@ impl Shared {
             return ToolResult::json(&json!({
                 "cancelled": true,
                 "job_id": job_name(b.job),
-                "tool": b.tool,
+                "tool": crate::agent::public_name(&b.tool),
                 "status": "cancelling",
                 "retry_after_ms": 500,
                 "next_step": format!(
@@ -537,14 +537,18 @@ impl Shared {
                     "cancelled": false,
                     "status": job_state_name(&j.state),
                     "job_id": job_name(n),
-                    "tool": j.tool,
+                    "tool": crate::agent::public_name(&j.tool),
                     "next_step": if j.state == JobState::Running { "server_status shows the running call".to_string() } else { format!("the job had ended; job_status with job_id \"{}\" has its result", job_name(n)) },
                 })),
                 None => {
                     let ids: Vec<String> = jobs.map.keys().map(|n| job_name(*n)).collect();
                     ToolResult::failure(
-                        &ToolError::new(code::NOT_FOUND, format!("there is no job `{t}` (a finished job is forgotten once 200 newer ones have run)"), "use a job_id a call returned; list_jobs lists the jobs")
-                            .with("closest", json!(contract::closest(&t, ids.iter().map(String::as_str), 5))),
+                        &ToolError::new(
+                            code::NOT_FOUND,
+                            format!("there is no job `{t}` (a finished job is forgotten once 200 newer ones have run)"),
+                            "use a job_id a call returned; job_status with no job_id lists the jobs",
+                        )
+                        .with("closest", json!(contract::closest(&t, ids.iter().map(String::as_str), 5))),
                     )
                 }
             },
@@ -570,8 +574,12 @@ impl Shared {
         let Some((n, j)) = parse_job(&text).and_then(|n| jobs.map.get(&n).map(|j| (n, j))) else {
             let ids: Vec<String> = jobs.map.keys().map(|n| job_name(*n)).collect();
             return ToolResult::failure(
-                &ToolError::new(code::NOT_FOUND, format!("there is no job `{text}` (a finished job is forgotten once 200 newer ones have run)"), "use a job_id a call returned; list_jobs lists the jobs")
-                    .with("closest", json!(contract::closest(&text, ids.iter().map(String::as_str), 5))),
+                &ToolError::new(
+                    code::NOT_FOUND,
+                    format!("there is no job `{text}` (a finished job is forgotten once 200 newer ones have run)"),
+                    "use a job_id a call returned; job_status with no job_id lists the jobs",
+                )
+                .with("closest", json!(contract::closest(&text, ids.iter().map(String::as_str), 5))),
             );
         };
         let mut v = self.job_summary(n, j);
@@ -842,7 +850,8 @@ pub fn serve(
     });
 
     let mut local = Server::with_settings(Box::new(Describe(describe, config.has_ui)), config.settings.clone());
-    let names: Vec<String> = all_definitions().iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
+    // (item 29.8) the names a client calls; each runs its internal tool
+    let names: Vec<String> = crate::agent::callable_names();
     while let Ok(Some(line)) = line_rx.recv() {
         if line.starts_with('\u{0}') {
             shared.write(&json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "message is not valid UTF-8"}}));
@@ -868,7 +877,7 @@ pub fn serve(
             ("tools/call", Some(id)) => {
                 let asked = msg["params"]["name"].as_str().unwrap_or("").to_string();
                 let args = msg["params"]["arguments"].clone();
-                match contract::normalize_tool_name(&asked, &names) {
+                match contract::normalize_tool_name(&asked, &names).map(|n| crate::agent::to_internal(&n, &args)) {
                     Some(name) if CONTROL_TOOLS.contains(&name.as_str()) => {
                         let r = match name.as_str() {
                             // (item 26, from DeckCraft's blind review: the status is held to the answer rule too)
@@ -889,7 +898,6 @@ pub fn serve(
                                 }
                                 r
                             }
-                            "list_jobs" => shared.list_jobs(),
                             _ => shared.job_status(&args),
                         };
                         shared.write(&json!({"jsonrpc": "2.0", "id": id, "result": r.to_value()}));
@@ -1091,7 +1099,7 @@ fn handoff(shared: &Shared, id: Value, job: u64, name: &str, why: &str) {
     let v = json!({
         "job_id": job_name(job),
         "status": "running",
-        "tool": name,
+        "tool": crate::agent::public_name(name),
         "reason": why,
         "retry_after_ms": 1000,
         "next_step": format!("poll job_status with job_id \"{}\" until status is not \"running\"; the result will be there", job_name(job)),
@@ -1244,10 +1252,10 @@ fn memory_after_call(server: &mut Server, shared: &Shared) -> Option<Value> {
         "recovered_paths": ev.recovered.iter().chain(ev.others.iter()).map(|p| p.display().to_string()).collect::<Vec<_>>(),
         "original_path": ev.original,
         "next_step": match (&lost, &reopen) {
-            (Some(why), Some(o)) => format!("this call finished; the workbook is closed now and its unsaved work could NOT be auto-saved ({why}): the changes since it was last saved are lost. Tell the user; open_workbook {{path: \"{o}\"}} opens the last saved state"),
-            (Some(why), None) => format!("this call finished; the workbook is closed now and its unsaved work could NOT be auto-saved ({why}): it is lost (it was never saved). Tell the user; new_workbook starts again"),
-            (None, Some(p)) => format!("this call finished; the workbook is closed now. save_workbook still writes your work (from {p}); open_workbook {{path: \"{p}\"}} carries on editing"),
-            (None, None) => "this call finished; the workbook is closed now. new_workbook or open_workbook carries on".to_string(),
+            (Some(why), Some(o)) => format!("this call finished; the workbook is closed now and its unsaved work could NOT be auto-saved ({why}): the changes since it was last saved are lost. Tell the user; open {{path: \"{o}\"}} opens the last saved state"),
+            (Some(why), None) => format!("this call finished; the workbook is closed now and its unsaved work could NOT be auto-saved ({why}): it is lost (it was never saved). Tell the user; new starts again"),
+            (None, Some(p)) => format!("this call finished; the workbook is closed now. save still writes your work (from {p}); open {{path: \"{p}\"}} carries on editing"),
+            (None, None) => "this call finished; the workbook is closed now. new or open carries on".to_string(),
         },
     });
     if let Some(why) = lost {

@@ -25,13 +25,13 @@ fn errors_carry_code_reason_and_next_step() {
     let dir = folder("errors");
     std::fs::write(dir.join("budget-2026.xlsx"), b"not really").unwrap();
     let mut m = start(&dir, &[]);
-    let e = m.err("open_workbook", json!({"path": "budget-2025.xlsx"}));
+    let e = m.err("open", json!({"path": "budget-2025.xlsx"}));
     assert_eq!(e["code"], "not_found", "{e}");
     assert!(e["closest"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().ends_with("budget-2026.xlsx")), "closest matches: {e}");
-    let e = m.err("set_cell", json!({"cell": "A1"}));
+    let e = m.err("execute", json!({"command": "cell.set", "params": {"cell": "A1"}}));
     assert_eq!(e["code"], "invalid_argument", "{e}");
-    assert!(e["next_step"].as_str().unwrap().contains("input"), "{e}");
-    let e = m.err("execute_command", json!({"command": "home.bolt", "params": {"range": "A1"}}));
+    assert!(e["reason"].as_str().unwrap().contains("input"), "{e}");
+    let e = m.err("execute", json!({"command": "home.bolt", "params": {"range": "A1"}}));
     assert_eq!(e["code"], "not_found");
     assert!(e["closest"].as_array().unwrap().iter().any(|c| c == "home.bold"), "{e}");
     let e = m.err("read_range", json!({"range": "Sheet9!A1:B2"}));
@@ -66,9 +66,9 @@ fn old_copies_can_be_turned_off_for_a_supervisor() {
     std::fs::write(dir.join("report.xlsx"), b"the customer's file").unwrap();
     let mut m = start(&dir, &["--automation-no-old-copies"]);
     assert_eq!(m.ok("server_status", json!({}))["limits"]["old_copies"], false);
-    m.ok("set_cell", json!({"cell": "A1", "input": "one"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "one"}}));
     for path in ["report.xlsx", "report.xlsx", "report.pdf", "report.pdf"] {
-        let v = m.ok(if path.ends_with(".pdf") { "export_pdf" } else { "save_workbook" }, json!({"path": path}));
+        let v = m.ok("save", json!({"path": path}));
         assert!(v.get("previous_files_renamed").is_none() && v.get("notice").is_none(), "{v}");
     }
     m.ok("build_workbook", json!({"path": "report.xlsx", "sheets": [{"name": "S", "rows": [["two"]]}]}));
@@ -89,25 +89,25 @@ fn document_handles_keep_two_exports_apart() {
     let b = m.ok("build_workbook", json!({"sheets": [{"name": "B", "rows": [["second"]]}]}))["document"].as_str().unwrap().to_string();
     assert!(a.starts_with("doc-") && a != b, "{a} {b}");
     // The second build is active; the first is still reached by its handle.
-    m.ok("set_cell", json!({"cell": "A2", "input": "for A", "document": a}));
-    m.ok("format_range", json!({"range": "A1", "bold": true, "document": a}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A2", "input": "for A"}, "document": a}));
+    m.ok("execute", json!({"command": "format.range", "params": {"range": "A1", "bold": true}, "document": a}));
     assert_eq!(m.ok("read_range", json!({"range": "A1:A2"}))["values"], json!([["second"], [null]]), "B untouched");
-    let v = m.ok("save_workbook", json!({"path": "a.xlsx", "document": a}));
+    let v = m.ok("save", json!({"path": "a.xlsx", "document": a}));
     assert!(v["path"].as_str().unwrap().ends_with("a.xlsx"), "{v}");
-    m.ok("save_workbook", json!({"path": "b.xlsx"}));
+    m.ok("save", json!({"path": "b.xlsx"}));
     assert_eq!(cells_of(&dir.join("a.xlsx"), "A1:A2"), json!([["first"], ["for A"]]));
     assert_eq!(cells_of(&dir.join("b.xlsx"), "A1:A2"), json!([["second"], [null]]));
     let st = m.ok("server_status", json!({}));
     let docs: Vec<&str> = st["documents"].as_array().unwrap().iter().filter_map(|d| d["document"].as_str()).collect();
     assert!(docs.contains(&a.as_str()) && docs.contains(&b.as_str()), "{st}");
     assert_eq!(st["documents"][0]["document"], b, "the active one first: {st}");
-    let o = m.ok("open_workbook", json!({"path": "a.xlsx"}));
+    let o = m.ok("open", json!({"path": "a.xlsx"}));
     assert_eq!(o["document"], a, "already open: the same handle");
     // Closing frees one workbook; its handle is gone, the other stays.
-    m.ok("set_cell", json!({"cell": "B1", "input": "unsaved", "document": b}));
-    let e = m.err("close_workbook", json!({"document": b}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B1", "input": "unsaved"}, "document": b}));
+    let e = m.err("close", json!({"document": b}));
     assert!(e["reason"].as_str().unwrap().contains("unsaved"), "{e}");
-    assert_eq!(m.ok("close_workbook", json!({"document": b, "discard": true}))["closed"], b);
+    assert_eq!(m.ok("close", json!({"document": b, "discard": true}))["closed"], b);
     assert_eq!(m.err("read_range", json!({"range": "A1", "document": b}))["code"], "not_found");
     assert_eq!(m.ok("read_range", json!({"range": "A1", "document": a}))["values"], json!([["first"]]));
 }
@@ -121,7 +121,7 @@ fn busy_and_jobs() {
     let slow = m.begin("tools/call", json!({"name": "debug_sleep", "arguments": {"ms": 2500}}));
     std::thread::sleep(Duration::from_millis(100));
     // Meanwhile: another document call is busy (with a retry time), status answers at once.
-    let e = m.err("set_cell", json!({"cell": "A1", "input": "1"}));
+    let e = m.err("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "1"}}));
     assert_eq!(e["code"], "busy", "{e}");
     assert!(e["retry_after_ms"].as_u64().unwrap() > 0);
     let job = e["job_id"].as_str().unwrap().to_string();
@@ -151,7 +151,7 @@ fn busy_and_jobs() {
     let e = m.err("job_status", json!({"job_id": "job-999"}));
     assert_eq!(e["code"], "not_found");
     // Every job: list_jobs, and job_status without an id.
-    let all = m.ok("list_jobs", json!({}));
+    let all = m.ok("job_status", json!({}));
     assert_eq!(all["jobs"].as_array().unwrap().len(), 2, "{all}");
     assert_eq!(m.ok("job_status", json!({}))["jobs"], all["jobs"]);
 }
@@ -163,7 +163,7 @@ fn large_open_is_a_job() {
     let csv: String = (0..30_000).map(|i| format!("{i},row {i},{}\n", i * 2)).collect();
     std::fs::write(dir.join("big.csv"), csv).unwrap();
     let mut m = start(&dir, &["--open-job-mb", "0.1"]);
-    let h = m.ok("open_workbook", json!({"path": "big.csv"}));
+    let h = m.ok("open", json!({"path": "big.csv"}));
     let job = h["job_id"].as_str().expect("a job id").to_string();
     let done = m.finish_job(&job, 60);
     assert_eq!(done["status"], "done", "{done}");
@@ -200,7 +200,7 @@ fn oversized_results_are_trimmed() {
     assert_eq!(got.len(), 120, "all rows reached through next_range");
     assert_eq!(got[119][9], json!(1199.0));
     // Lists page with offset / limit and say where to continue.
-    let p = m.ok("list_functions", json!({"limit": 5}));
+    let p = m.ok("execute", json!({"command": "formulas.functions", "params": {"limit": 5}}));
     assert_eq!(p["items"].as_array().unwrap().len(), 5);
     assert_eq!(p["truncated"], true);
     assert_eq!(p["continue_from"], 5);
@@ -249,7 +249,7 @@ fn answer_size_rule_pages_reads_and_saves_the_rest() {
     let w = m.ok("list_commands", json!({"continue_from": 13, "limit": 3}));
     assert_eq!(w["offset"], 13);
     // a batch of 4,000 writes: its results list shows 25 (the list rule), the count, and the file that holds every one
-    let ops: Vec<Value> = (1..=4000).map(|i| json!({"op": "set", "cell": format!("A{i}"), "input": format!("row {i} of the long batch")})).collect();
+    let ops: Vec<Value> = (1..=4000).map(|i| json!({"command": "cell.set", "params": {"cell": format!("A{i}"), "input": format!("row {i} of the long batch")}})).collect();
     let r = m.ok("batch", json!({"ops": ops}));
     assert_eq!(r["results"].as_array().map(Vec::len), Some(25), "{}", r.to_string().chars().take(300).collect::<String>());
     assert_eq!(r["results_total"], 4000);
@@ -280,14 +280,14 @@ fn evicted_work_is_recovered() {
     assert!(recovered.contains(".recovered-") && recovered.ends_with(".xlsx"));
     assert!(e["next_step"].as_str().unwrap().contains(&recovered));
     assert!(m.ok("server_status", json!({}))["evicted"][0]["recovered_path"].is_string());
-    m.ok("open_workbook", json!({"path": recovered}));
+    m.ok("open", json!({"path": recovered}));
     assert_eq!(m.ok("read_range", json!({"range": "A1:B1"}))["values"], json!([["kept", 42.0]]));
     // `evict` (for a supervisor) does the same on demand.
-    m.ok("set_cell", json!({"cell": "C1", "input": "more"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "C1", "input": "more"}}));
     let r = m.ok("evict", json!({}));
     let rec = r["evicted"][0]["recovered_path"].as_str().unwrap().to_string();
     assert!(std::path::Path::new(&rec).exists(), "{r}");
-    assert_eq!(m.err("get_cell", json!({"cell": "C1"}))["code"], "evicted");
+    assert_eq!(m.err("execute", json!({"command": "cell.get", "params": {"cell": "C1"}}))["code"], "evicted");
 }
 
 /// WHIQ (item 26, fault A21): an auto-save that fails is said — the work is lost — and a save after it is refused, never a copy
@@ -308,7 +308,7 @@ fn a_failed_auto_save_says_the_work_is_lost_and_refuses_the_save() {
     assert!(e.get("recovered_path").is_none(), "{e}");
     assert!(e["next_step"].as_str().unwrap().starts_with("tell the user"), "{e}");
     let out = std::env::temp_dir().join(format!("gc-lost-{}.xlsx", std::process::id()));
-    let s = m.err("save_workbook", json!({"path": out.to_str().unwrap()}));
+    let s = m.err("save", json!({"path": out.to_str().unwrap()}));
     assert_eq!(s["code"], "evicted", "{s}");
     assert!(s["reason"].as_str().unwrap().starts_with("not saved: the server closed this workbook"), "{s}");
     assert!(!out.exists());
@@ -327,11 +327,11 @@ fn a_password_protected_workbook_opens_with_its_password() {
     std::fs::write(&path, gridcraft_engine::xlsx::testing::encrypt_workbook(&xlsx, "synthetic-pw-8842")).unwrap();
     let p = path.to_str().unwrap();
     let mut m = start(&dir, &[]);
-    let e = m.err("open_workbook", json!({"path": p}));
+    let e = m.err("open", json!({"path": p}));
     assert_eq!(e["code"], "password_required", "{e}");
     assert!(e["next_step"].as_str().unwrap().contains("`password`"), "{e}");
-    assert_eq!(m.err("open_workbook", json!({"path": p, "password": "wrong"}))["code"], "wrong_password");
-    m.ok("open_workbook", json!({"path": p, "password": "synthetic-pw-8842"}));
+    assert_eq!(m.err("open", json!({"path": p, "password": "wrong"}))["code"], "wrong_password");
+    m.ok("open", json!({"path": p, "password": "synthetic-pw-8842"}));
     assert_eq!(m.ok("read_range", json!({"range": "A1"}))["values"], json!([[42.0]]));
 }
 
@@ -341,13 +341,13 @@ fn item26_a_cell_takes_at_most_32767_characters() {
     // 26.3.1 (owner 2026-11-28: "Excel character limit - agreed, refuse and let agent know")
     let dir = folder("item26-cell-text");
     let mut m = start(&dir, &[]);
-    m.ok("new_workbook", json!({}));
-    let e = m.err("set_cell", json!({"cell": "B2", "input": "x".repeat(32_768)}));
+    m.ok("new", json!({}));
+    let e = m.err("execute", json!({"command": "cell.set", "params": {"cell": "B2", "input": "x".repeat(32_768)}}));
     assert_eq!(e["code"], "invalid_argument", "{e}");
     assert!(e["reason"].as_str().unwrap().contains("B2 is 32,768 characters long; an Excel cell holds at most 32,767"), "{e}");
     assert!(e["next_step"].as_str().unwrap().contains("in parts"), "{e}");
     assert_eq!(m.ok("read_range", json!({"range": "B2"}))["values"], json!([[null]]));
-    m.ok("set_cell", json!({"cell": "B2", "input": "x".repeat(32_767)}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B2", "input": "x".repeat(32_767)}}));
     let e = m.err("build_workbook", json!({"sheets": [{"name": "Notes", "rows": [["short"], ["n".repeat(50_000)]]}]}));
     assert!(e["reason"].as_str().unwrap().contains("50,000 characters long"), "{e}");
     let e = m.err("write_range", json!({"range": "D1", "values": [["k".repeat(40_000)]]}));
@@ -361,42 +361,42 @@ fn item26_arguments_do_what_they_say_or_are_refused() {
     let mut m = start(&dir, &[]);
     m.ok("build_workbook", json!({"sheets": [{"name": "Main", "rows": [["m1"], ["m2"], ["m3"]]}, {"name": "Data", "rows": [["d1"], ["d2"], ["d3"]]}]}));
     // B50: a sheet prefix in rows names the sheet (it deleted rows of the active sheet)
-    m.ok("delete_rows", json!({"rows": "Data!2:2"}));
+    m.ok("execute", json!({"command": "home.deleteRows", "params": {"rows": "Data!2:2"}}));
     assert_eq!(m.ok("read_range", json!({"range": "Data!A1:A2"}))["values"], json!([["d1"], ["d3"]]));
     assert_eq!(m.ok("read_range", json!({"range": "Main!A1:A3"}))["values"], json!([["m1"], ["m2"], ["m3"]]));
-    let e = m.err("delete_rows", json!({"rows": "Data!1:1", "sheet": "Main"}));
+    let e = m.err("execute", json!({"command": "home.deleteRows", "params": {"rows": "Data!1:1", "sheet": "Main"}}));
     assert!(e["reason"].as_str().unwrap().contains("give one sheet"), "{e}");
     // B15: header left out is true, as the tool says (a first row holding one number was guessed headerless: data pushed down)
     m.ok("write_range", json!({"range": "Main!C1", "values": [["Name", 2026], ["a", 1], ["b", 2]]}));
-    m.ok("create_table", json!({"range": "Main!C1:D3"}));
+    m.ok("execute", json!({"command": "insert.table", "params": {"range": "Main!C1:D3"}}));
     // (a table's header cells are text, as in Excel; the data stays where it was)
     assert_eq!(m.ok("read_range", json!({"range": "Main!C1:D2"}))["values"], json!([["Name", "2026"], ["a", 1.0]]));
     // B17: a sort key that names no column, or an order that is not asc / desc, is refused (it sorted nothing and answered ok)
-    let e = m.err("sort_range", json!({"range": "Main!A1:A3", "keys": ["Total"]}));
+    let e = m.err("execute", json!({"command": "data.sort", "params": {"range": "Main!A1:A3", "keys": ["Total"]}}));
     assert!(e["reason"].as_str().unwrap().contains("is not a column letter"), "{e}");
-    let e = m.err("sort_range", json!({"range": "Main!A1:A3", "keys": ["A xyz"]}));
+    let e = m.err("execute", json!({"command": "data.sort", "params": {"range": "Main!A1:A3", "keys": ["A xyz"]}}));
     assert!(e["reason"].as_str().unwrap().contains("must be asc or desc"), "{e}");
-    m.ok("sort_range", json!({"range": "Main!A1:A3", "keys": ["A desc"], "header": false}));
+    m.ok("execute", json!({"command": "data.sort", "params": {"range": "Main!A1:A3", "keys": ["A desc"], "header": false}}));
     assert_eq!(m.ok("read_range", json!({"range": "Main!A1:A3"}))["values"], json!([["m3"], ["m2"], ["m1"]]));
     // A28: the schema's bounds are checked (a negative count was read as absent, a font size past 409 clamped)
-    let e = m.err("format_range", json!({"range": "Main!A1", "fontSize": 500}));
+    let e = m.err("execute", json!({"command": "format.range", "params": {"range": "Main!A1", "fontSize": 500}}));
     assert!(e["reason"].as_str().unwrap().contains("must be 409 or less"), "{e}");
-    let e = m.err("sort_range", json!({"range": "Main!A1:A3", "keys": []}));
-    assert!(e["reason"].as_str().unwrap().contains("at least 1 item"), "{e}");
+    let e = m.err("execute", json!({"command": "data.sort", "params": {"range": "Main!A1:A3", "keys": []}}));
+    assert!(e["reason"].as_str().unwrap().contains("at least one sort level"), "{e}");
     // B54: through execute_command a parameter of the wrong type, or one the command never reads, is refused and nothing changes
-    let e = m.err("execute_command", json!({"command": "home.bold", "params": {"range": "Main!A1", "on": "yes"}}));
+    let e = m.err("execute", json!({"command": "home.bold", "params": {"range": "Main!A1", "on": "yes"}}));
     assert!(e["reason"].as_str().unwrap().contains("`on` must be true or false"), "{e}");
-    let e = m.err("execute_command", json!({"command": "cell.set", "params": {"cell": "Main!B1", "input": "x", "colour": "red"}}));
+    let e = m.err("execute", json!({"command": "cell.set", "params": {"cell": "Main!B1", "input": "x", "colour": "red"}}));
     assert!(e["reason"].as_str().unwrap().contains("`colour` is not read by `cell.set`"), "{e}");
     assert_eq!(m.ok("read_range", json!({"range": "Main!B1"}))["values"], json!([[null]]));
-    m.ok("execute_command", json!({"command": "cell.set", "params": {"cell": "Main!B1", "input": "x"}}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "Main!B1", "input": "x"}}));
     // B52: a delete names what it deletes (it deleted the active sheet, or the last chart)
-    assert!(m.err("delete_sheet", json!({}))["reason"].as_str().unwrap().contains("`sheet`"));
+    assert!(m.err("execute", json!({"command": "home.deleteSheet", "params": {}}))["reason"].as_str().unwrap().contains("`sheet`"));
     // B10: the chart's place and size are in the answer (Excel's defaults when not given)
     m.ok("write_range", json!({"range": "Main!F1", "values": [["a", 1], ["b", 2]]}));
-    let c = m.ok("insert_chart", json!({"range": "Main!F1:G2", "type": "column"}));
+    let c = m.ok("execute", json!({"command": "insert.chart", "params": {"range": "Main!F1:G2", "type": "column"}}));
     assert!(c["at"].is_string() && c["width"].as_f64() == Some(480.0) && c["height"].as_f64() == Some(288.0), "{c}");
-    assert!(m.err("delete_chart", json!({"sheet": "Main"}))["reason"].as_str().unwrap().contains("say which chart"));
+    assert!(m.err("execute", json!({"command": "chart.delete", "params": {"sheet": "Main"}}))["reason"].as_str().unwrap().contains("say which chart"));
 }
 
 /// WHIQ (item 26, fault A8): a read_range part larger than the answer-size rule is cut to whole rows, and the next range starts
@@ -497,15 +497,15 @@ fn a_cut_row_names_the_rows_after_it_and_a_cut_cell_is_said() {
     assert_eq!(cut[0]["characters"], 32_767);
     let shown = cut[0]["shown"].as_u64().unwrap() as usize;
     assert!(shown > 15_000 && shown < 32_767 && cells["A2"].as_str().map(str::len) == Some(shown), "{shown}");
-    assert!(cut[0]["note"].as_str().unwrap().contains("export_range writes the whole cell"));
+    assert!(cut[0]["note"].as_str().unwrap().contains("writes the whole cell to a CSV file"), "{cut:?}");
 }
 
 #[test]
 fn memory_limit_evicts_with_recovery() {
     let dir = folder("memory");
     let mut m = start(&dir, &["--max-memory-mb", "1"]);
-    m.ok("set_cell", json!({"cell": "A1", "input": "precious"}));
-    let e = m.err("get_cell", json!({"cell": "A1"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "precious"}}));
+    let e = m.err("execute", json!({"command": "cell.get", "params": {"cell": "A1"}}));
     assert_eq!(e["code"], "evicted", "{e}");
     assert!(e["reason"].as_str().unwrap().contains("MB"), "{e}");
     let path = std::path::PathBuf::from(e["recovered_path"].as_str().unwrap());
@@ -519,12 +519,12 @@ fn memory_limit_evicts_with_recovery() {
 fn a_save_after_a_memory_eviction_writes_the_auto_saved_work() {
     let dir = folder("memory-save");
     let mut m = start(&dir, &["--max-memory-mb", "1"]);
-    let r = m.ok("set_cell", json!({"cell": "A1", "input": "precious"}));
+    let r = m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "precious"}}));
     let note = &r["closed_after_this_call"];
     let rec = note["recovered_path"].as_str().unwrap_or_else(|| panic!("the answer says the workbook was closed: {r}")).to_string();
-    assert!(note["next_step"].as_str().unwrap().contains("save_workbook"), "{r}");
+    assert!(note["next_step"].as_str().unwrap().contains("save still writes your work"), "{r}");
     let out = dir.join("after-eviction.xlsx");
-    let s = m.ok("save_workbook", json!({"path": out.to_str().unwrap()}));
+    let s = m.ok("save", json!({"path": out.to_str().unwrap()}));
     let name = std::path::Path::new(&rec).file_name().unwrap().to_str().unwrap().to_string();
     assert!(s["saved_from"].as_str().unwrap().ends_with(&name), "{s}");
     assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&rec).unwrap());
@@ -538,17 +538,17 @@ fn a_save_after_an_eviction_saves_the_workbook_it_names() {
     let mut m = start(&dir, &[]);
     let a = m.ok("build_workbook", json!({"sheets": [{"name": "A", "rows": [["work A"]]}]}))["document"].as_str().unwrap().to_string();
     let b = m.ok("build_workbook", json!({"sheets": [{"name": "B", "rows": [["work B"]]}]}))["document"].as_str().unwrap().to_string();
-    m.ok("set_cell", json!({"cell": "B1", "input": "more A", "document": a}));
-    m.ok("set_cell", json!({"cell": "B1", "input": "more B", "document": b}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B1", "input": "more A"}, "document": a}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B1", "input": "more B"}, "document": b}));
     m.ok("evict", json!({}));
     let (out_b, out_a) = (dir.join("b-saved.xlsx"), dir.join("a-saved.xlsx"));
-    let s = m.ok("save_workbook", json!({"path": out_b.to_str().unwrap(), "document": b}));
+    let s = m.ok("save", json!({"path": out_b.to_str().unwrap(), "document": b}));
     assert!(s["saved_from"].is_string(), "{s}");
     assert_eq!(cells_of(&out_b, "A1:B1"), json!([["work B", "more B"]]));
-    m.ok("save_workbook", json!({"path": out_a.to_str().unwrap(), "document": a}));
+    m.ok("save", json!({"path": out_a.to_str().unwrap(), "document": a}));
     assert_eq!(cells_of(&out_a, "A1:B1"), json!([["work A", "more A"]]));
     // A handle the eviction did not close is an error, not another workbook's work.
-    let e = m.err("save_workbook", json!({"path": dir.join("c.xlsx").to_str().unwrap(), "document": "doc-999"}));
+    let e = m.err("save", json!({"path": dir.join("c.xlsx").to_str().unwrap(), "document": "doc-999"}));
     assert_eq!(e["code"], "failed", "{e}");
 }
 
@@ -559,7 +559,7 @@ fn export_range_writes_a_whole_range_as_csv() {
     let mut m = start(&dir, &[]);
     m.ok("write_range", json!({"range": "A1", "values": [["a", 1], ["b", 2], ["c", 3]]}));
     let out = dir.join("range.csv");
-    let r = m.ok("export_range", json!({"path": out.to_str().unwrap(), "range": "A1:B3"}));
+    let r = m.ok("save", json!({"path": out.to_str().unwrap(), "range": "A1:B3"}));
     assert_eq!(r["rows"], 3, "{r}");
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "a,1\r\nb,2\r\nc,3\r\n");
 }
@@ -573,7 +573,7 @@ fn every_dirty_workbook_is_recovered() {
     let two = |m: &mut Mcp| {
         let a = m.ok("build_workbook", json!({"sheets": [{"name": "A", "rows": [["work A"]]}]}))["document"].as_str().unwrap().to_string();
         m.ok("build_workbook", json!({"sheets": [{"name": "B", "rows": [["work B"]]}]}));
-        m.ok("set_cell", json!({"cell": "B1", "input": "more A", "document": a}));
+        m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B1", "input": "more A"}, "document": a}));
     };
     let recovered = |dir: &std::path::Path| -> Vec<Value> {
         let mut v: Vec<Value> = files_in(dir).into_iter().filter(|f| f.contains(".recovered-")).map(|f| cells_of(&dir.join(f), "A1:B1")).collect();
@@ -609,7 +609,7 @@ fn every_dirty_workbook_is_recovered() {
     let dir = folder("hangup-one-saved");
     let mut m = start(&dir, &[]);
     two(&mut m);
-    m.ok("save_workbook", json!({"path": "b.xlsx"}));
+    m.ok("save", json!({"path": "b.xlsx"}));
     m.close();
     assert_eq!(Value::Array(recovered(&dir)), json!([[["work A", "more A"]]]), "{:?}", files_in(&dir));
     // A hard kill (no handler runs): each workbook's checkpoint file holds its work.
@@ -638,10 +638,10 @@ fn sigterm_autosaves_and_the_next_start_names_it() {
     let path = dir.join(&rec[0]);
     assert_eq!(cells_of(&path, "A1:B1"), json!([["unsaved", 7.0]]));
     let mut m = start(&dir, &[]);
-    let v = m.ok("inspect_workbook", json!({}));
+    let v = m.ok("inspect", json!({}));
     assert!(v["recovered_files"].to_string().contains(&rec[0]), "the next call names the recovered file: {v}");
     assert_eq!(v["recovered_files"][0]["reason"], "found");
-    assert!(m.ok("inspect_workbook", json!({})).get("recovered_files").is_none(), "named once");
+    assert!(m.ok("inspect", json!({})).get("recovered_files").is_none(), "named once");
     assert!(m.ok("server_status", json!({}))["recovered_files"].to_string().contains(&rec[0]));
 }
 
@@ -650,12 +650,12 @@ fn sigterm_autosaves_and_the_next_start_names_it() {
 fn panic_is_an_answer_not_a_crash() {
     let dir = folder("panic");
     let mut m = start(&dir, &[]);
-    m.ok("set_cell", json!({"cell": "B2", "input": "=6*7"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B2", "input": "=6*7"}}));
     let e = m.err("debug_panic", json!({}));
     assert_eq!(e["code"], "internal", "{e}");
     let path = std::path::PathBuf::from(e["recovered_path"].as_str().unwrap());
     assert_eq!(cells_of(&path, "B2"), json!([[42.0]]));
-    assert_eq!(m.ok("get_cell", json!({"cell": "B2"}))["value"], 42.0);
+    assert_eq!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "B2"}}))["value"], 42.0);
 }
 
 // WHIQ (owner, 2026-11-05 "Undo the call"): a panic half way through a batch undoes the call:
@@ -664,21 +664,21 @@ fn panic_is_an_answer_not_a_crash() {
 fn panic_half_way_through_a_batch_undoes_the_call() {
     let dir = folder("panic-batch");
     let mut m = start(&dir, &[]);
-    m.ok("set_cell", json!({"cell": "A1", "input": "before"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "before"}}));
     for transactional in [true, false] {
         let e = m.err(
             "batch",
-            json!({"ops": [{"op": "set", "cell": "A1", "input": "changed"}, {"op": "write", "range": "B1", "values": [[1, 2]]}, {"tool": "debug_panic"}], "transactional": transactional}),
+            json!({"ops": [{"command": "cell.set", "params": {"cell": "A1", "input": "changed"}}, {"command": "range.setValues", "params": {"range": "B1", "values": [[1, 2]]}}, {"command": "debug.panic"}], "transactional": transactional}),
         );
         assert_eq!(e["code"], "internal", "{e}");
         let path = std::path::PathBuf::from(e["recovered_path"].as_str().unwrap());
         assert_eq!(cells_of(&path, "A1"), json!([["before"]]), "{transactional}");
-        assert_eq!(m.ok("get_cell", json!({"cell": "A1"}))["value"], "before", "{transactional}");
-        assert!(m.ok("get_cell", json!({"cell": "B1"}))["value"].is_null(), "{transactional}");
+        assert_eq!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "A1"}}))["value"], "before", "{transactional}");
+        assert!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "B1"}}))["value"].is_null(), "{transactional}");
     }
     // The next call starts clean: a batch after it is undone on its own failure only.
-    m.ok("batch", json!({"ops": [{"op": "set", "cell": "C1", "input": "kept"}]}));
-    assert_eq!(m.ok("get_cell", json!({"cell": "C1"}))["value"], "kept");
+    m.ok("batch", json!({"ops": [{"command": "cell.set", "params": {"cell": "C1", "input": "kept"}}]}));
+    assert_eq!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "C1"}}))["value"], "kept");
 }
 
 // Hanging up with unsaved changes keeps them.
@@ -686,7 +686,7 @@ fn panic_half_way_through_a_batch_undoes_the_call() {
 fn hang_up_keeps_unsaved_work() {
     let dir = folder("hangup");
     let mut m = start(&dir, &[]);
-    m.ok("set_cell", json!({"cell": "A1", "input": "left behind"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "left behind"}}));
     m.close();
     let rec: Vec<String> = files_in(&dir).into_iter().filter(|f| f.contains(".recovered-")).collect();
     assert_eq!(rec.len(), 1, "{:?}", files_in(&dir));
@@ -699,8 +699,8 @@ fn old_rename() {
     let dir = folder("oldrename");
     std::fs::write(dir.join("report.xlsx"), b"the customer's file").unwrap();
     let mut m = start(&dir, &[]);
-    m.ok("set_cell", json!({"cell": "A1", "input": "new"}));
-    let v = m.ok("save_workbook", json!({"path": "report.xlsx"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "new"}}));
+    let v = m.ok("save", json!({"path": "report.xlsx"}));
     assert_eq!(std::fs::read(dir.join("OLD_report.xlsx")).unwrap(), b"the customer's file");
     let old = dir.join("OLD_report.xlsx");
     assert_eq!(v["previous_files_renamed"][0]["previous"], old.to_str().unwrap(), "{v}");
@@ -708,13 +708,13 @@ fn old_rename() {
     assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("OLD_report.xlsx")));
     assert_eq!(cells_of(&dir.join("report.xlsx"), "A1"), json!([["new"]]));
     // Saving again keeps our own earlier save too (OLD_2_), as in every craft app.
-    m.ok("set_cell", json!({"cell": "A1", "input": "newer"}));
-    let v = m.ok("save_workbook", json!({}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "newer"}}));
+    let v = m.ok("save", json!({}));
     assert!(v["previous_files_renamed"][0]["previous"].as_str().unwrap().ends_with("OLD_2_report.xlsx"), "{v}");
     assert_eq!(cells_of(&dir.join("OLD_2_report.xlsx"), "A1"), json!([["new"]]));
     // overwrite: true replaces in place.
     std::fs::write(dir.join("third.xlsx"), b"y").unwrap();
-    let v = m.ok("save_workbook", json!({"path": "third.xlsx", "overwrite": true}));
+    let v = m.ok("save", json!({"path": "third.xlsx", "overwrite": true}));
     assert!(v.get("previous_files_renamed").is_none(), "{v}");
     assert!(!dir.join("OLD_third.xlsx").exists());
 }
@@ -729,28 +729,28 @@ fn confinement() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("secret.csv"), "1,2\n").unwrap();
     let mut m = start(&chat, &[]);
-    let e = m.err("open_workbook", json!({"path": outside.join("secret.csv").to_str().unwrap()}));
+    let e = m.err("open", json!({"path": outside.join("secret.csv").to_str().unwrap()}));
     assert_eq!(e["code"], "outside_root", "{e}");
     assert_eq!(e["read_root"], chat.to_str().unwrap());
-    let e = m.err("save_workbook", json!({"path": outside.join("leak.xlsx").to_str().unwrap()}));
+    let e = m.err("save", json!({"path": outside.join("leak.xlsx").to_str().unwrap()}));
     assert_eq!(e["code"], "outside_root");
     assert!(e["next_step"].as_str().unwrap().contains("leak.xlsx"), "{e}");
-    let e = m.err("save_workbook", json!({"path": "../outside/leak.xlsx"}));
+    let e = m.err("save", json!({"path": "../outside/leak.xlsx"}));
     assert_eq!(e["code"], "outside_root", "{e}");
     assert!(!outside.join("leak.xlsx").exists());
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(outside.join("secret.csv"), chat.join("link.csv")).unwrap();
-        let e = m.err("open_workbook", json!({"path": "link.csv"}));
+        let e = m.err("open", json!({"path": "link.csv"}));
         assert_eq!(e["code"], "outside_root", "a symlink escape is refused: {e}");
         std::os::unix::fs::symlink(&outside, chat.join("away")).unwrap();
-        let e = m.err("save_workbook", json!({"path": "away/x.xlsx"}));
+        let e = m.err("save", json!({"path": "away/x.xlsx"}));
         assert_eq!(e["code"], "outside_root");
     }
-    m.ok("set_cell", json!({"cell": "A1", "input": "in"}));
-    m.ok("save_workbook", json!({"path": "inside.xlsx"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "in"}}));
+    m.ok("save", json!({"path": "inside.xlsx"}));
     assert!(chat.join("inside.xlsx").exists());
-    let e = m.err("execute_command", json!({"command": "file.exportCsv", "params": {"path": outside.join("x.csv").to_str().unwrap()}}));
+    let e = m.err("execute", json!({"command": "file.exportCsv", "params": {"path": outside.join("x.csv").to_str().unwrap()}}));
     assert_eq!(e["code"], "outside_root");
 }
 
@@ -773,15 +773,14 @@ fn annotations() {
         );
         assert!(t["inputSchema"]["properties"]["caller"].is_object(), "every tool takes caller: {}", t["name"]);
     }
-    for r in ["read_range", "get_cell", "inspect_workbook", "server_status", "job_status", "list_jobs", "list_functions", "roundtrip_check"] {
+    for r in ["read_range", "inspect", "server_status", "job_status", "list_commands", "export_markdown"] {
         assert_eq!(get(r)["readOnlyHint"], true, "{r}");
         assert_eq!(get(r)["destructiveHint"], false, "{r}");
     }
-    for w in ["save_workbook", "write_range", "set_cell", "execute_command"] {
+    for w in ["save", "write_range", "execute", "batch"] {
         assert_eq!(get(w)["readOnlyHint"], false, "{w}");
         assert_eq!(get(w)["destructiveHint"], true, "{w}");
     }
-    assert_eq!(get("insert_chart")["destructiveHint"], false);
     for n in ["cancel", "evict"] {
         assert_eq!(
             (get(n)["readOnlyHint"].as_bool(), get(n)["destructiveHint"].as_bool(), get(n)["idempotentHint"].as_bool()),
@@ -789,31 +788,30 @@ fn annotations() {
             "{n}"
         );
     }
-    let save = tools.iter().find(|t| t["name"] == "save_workbook").unwrap();
+    let save = tools.iter().find(|t| t["name"] == "save").unwrap();
     assert!(save["inputSchema"]["properties"]["overwrite"].is_object());
     // `_meta["whiq/files"]`: the arguments naming files a call reads, and whether it opens the
     // document (the field WordCraft and DeckCraft carry).
     let files = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["_meta"]["whiq/files"].clone();
-    assert_eq!(files("open_workbook"), json!({"read": ["path"], "opens": true}));
-    assert_eq!(files("new_workbook"), json!({"read": [], "opens": true}));
+    assert_eq!(files("open"), json!({"read": ["path"], "opens": true}));
+    assert_eq!(files("new"), json!({"read": [], "opens": true}));
     assert_eq!(files("build_workbook"), json!({"read": [], "opens": true}));
-    assert_eq!(files("roundtrip_check"), json!({"read": ["path"], "opens": false}));
-    assert!(files("save_workbook").is_null() && files("export_pdf").is_null(), "a save's path is written, not read");
+    assert!(files("save").is_null(), "a save's path is written, not read");
     for t in tools {
         for k in t["_meta"]["whiq/files"]["read"].as_array().into_iter().flatten() {
             assert!(t["inputSchema"]["properties"][k.as_str().unwrap()].is_object(), "{}: `{k}` is in its schema", t["name"]);
         }
     }
     // Document tools name the workbook they act on.
-    for n in ["read_range", "set_cell", "format_range", "save_workbook", "export_pdf", "close_workbook", "execute_command"] {
+    for n in ["read_range", "write_range", "save", "close", "execute", "batch", "render", "inspect"] {
         let t = tools.iter().find(|t| t["name"] == n).unwrap();
         assert!(t["inputSchema"]["properties"]["document"].is_object(), "{n} takes document");
     }
-    assert_eq!(get("close_workbook")["destructiveHint"], true);
+    assert_eq!(get("close")["destructiveHint"], true);
     // structuredContent everywhere (the harness asserts it on each call).
-    m.ok("inspect_workbook", json!({}));
+    m.ok("inspect", json!({}));
     m.ok("list_commands", json!({"search": "bold"}));
-    m.ok("evaluate_formula", json!({"formula": "1+1"}));
+    m.ok("execute", json!({"command": "formulas.evaluate", "params": {"formula": "1+1"}}));
 }
 
 // 5. Forgiving inputs.
@@ -832,14 +830,17 @@ fn forgiving_inputs() {
     let e = m.err("read-range", json!({"range": "A1:C1", "formulas": "false"}));
     assert!(e["reason"].as_str().unwrap().contains("send it without quotes"), "{e}");
     assert_eq!(m.ok("read-range", json!({"range": "A1:C1", "formulas": false}))["values"], json!([[1.0, 2.0, 3.0]]));
-    m.ok("execute_command", json!({"command": "sheet.rename", "params": {"name": "Data"}}));
+    m.ok("execute", json!({"command": "sheet.rename", "params": {"name": "Data"}}));
     // Sheet names and command ids in any case.
     assert_eq!(m.ok("read_range", json!({"range": "data!A1"}))["values"], json!([[1.0]]));
     assert_eq!(m.ok("read_range", json!({"range": "A1", "sheet": "DATA"}))["values"], json!([[1.0]]));
-    let v = m.ok("execute_command", json!({"command": "HOME.BOLD", "params": {"range": "A1"}}));
+    let v = m.ok("execute", json!({"command": "HOME.BOLD", "params": {"range": "A1"}}));
     assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("home.bold")), "{v}");
-    assert_eq!(m.ok("get_cell", json!({"address": "A1"}))["style"]["font"]["bold"], true);
-    m.ok("insert_chart", json!({"range": "A1:C1", "type": "Column"}));
+    assert_eq!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "A1"}}))["style"]["font"]["bold"], true);
+    // a command's parameters are its own: one it does not read is refused, with the way to its list (item 26, B54)
+    let e = m.err("execute", json!({"command": "cell.get", "params": {"address": "A1"}}));
+    assert!(e["reason"].as_str().unwrap().contains("`address` is not read by `cell.get`"), "{e}");
+    m.ok("execute", json!({"command": "insert.chart", "params": {"range": "A1:C1", "type": "Column"}}));
 }
 
 // 7. Caller identity: --author, and caller per call, on notes and the saved file.
@@ -847,12 +848,12 @@ fn forgiving_inputs() {
 fn caller_identity() {
     let dir = folder("caller");
     let mut m = start(&dir, &["--author", "Platform Agent"]);
-    m.ok("set_cell", json!({"cell": "A1", "input": "x"}));
-    m.ok("execute_command", json!({"command": "review.newNote", "params": {"cell": "A1", "text": "default author"}}));
-    m.ok("execute_command", json!({"command": "review.newNote", "params": {"cell": "B1", "text": "by caller"}, "caller": "Mona"}));
-    assert_eq!(m.ok("get_cell", json!({"cell": "A1"}))["comment"]["author"], "Platform Agent");
-    assert_eq!(m.ok("get_cell", json!({"cell": "B1"}))["comment"]["author"], "Mona");
-    m.ok("save_workbook", json!({"path": "who.xlsx", "caller": "Mona"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "x"}}));
+    m.ok("execute", json!({"command": "review.newNote", "params": {"cell": "A1", "text": "default author"}}));
+    m.ok("execute", json!({"command": "review.newNote", "params": {"cell": "B1", "text": "by caller"}, "caller": "Mona"}));
+    assert_eq!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "A1"}}))["comment"]["author"], "Platform Agent");
+    assert_eq!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "B1"}}))["comment"]["author"], "Mona");
+    m.ok("save", json!({"path": "who.xlsx", "caller": "Mona"}));
     let core = crate::harness::zip_text(&dir.join("who.xlsx"), "docProps/core.xml");
     assert!(core.contains("<cp:lastModifiedBy>Mona</cp:lastModifiedBy>"), "{core}");
     assert!(core.contains("<dc:creator>Mona</dc:creator>"), "{core}");
@@ -891,7 +892,7 @@ fn cancel_stops_calls_and_jobs_and_keeps_the_document() {
     assert_eq!((c["cancelled"].as_bool(), c["status"].as_str()), (Some(false), Some("cancelled")), "{c}");
 
     // A big edit run as a job, cancelled part-way: nothing of it stays.
-    m.ok("set_cell", json!({"cell": "D1", "input": "keep me"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "D1", "input": "keep me"}}));
     let rows: Vec<Value> = (1..=150_000).map(|i| json!([i, format!("=A{i}*2"), format!("=SUM($A$1:A{i})")])).collect();
     let h = m.ok("write_range", json!({"range": "A1", "values": rows, "async": true}));
     let job = h["job_id"].as_str().unwrap().to_string();
@@ -906,7 +907,7 @@ fn cancel_stops_calls_and_jobs_and_keeps_the_document() {
     assert!(a["values"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap()).all(|v| v.is_null() || v == ""), "{a}");
     m.ok("write_range", json!({"range": "A1", "values": [[2, "=A1*3"]]}));
     assert_eq!(m.ok("read_range", json!({"range": "B1"}))["values"], json!([[6.0]]));
-    assert_eq!(m.ok("recalculate", json!({}))["errorCount"], 0);
+    assert_eq!(m.ok("execute", json!({"command": "formulas.recalculate", "params": {}}))["errorCount"], 0);
 
     // The client giving up on its request (notifications/cancelled, which clients also send on
     // their own timeouts): the call carries on as a job, its result kept for job_status.
@@ -925,12 +926,12 @@ fn cancel_stops_calls_and_jobs_and_keeps_the_document() {
 fn checkpoints_survive_a_hard_kill() {
     let dir = folder("checkpoint");
     let mut m = start(&dir, &["--checkpoint-edits", "3", "--checkpoint-secs", "0"]);
-    m.ok("set_cell", json!({"cell": "A1", "input": "one"}));
-    m.ok("set_cell", json!({"cell": "A2", "input": "two"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "one"}}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A2", "input": "two"}}));
     std::thread::sleep(Duration::from_millis(600));
     assert!(files_in(&dir).iter().all(|f| !f.contains(".recovered-")), "not due after 2 changes: {:?}", files_in(&dir));
     assert_eq!(m.ok("server_status", json!({}))["checkpoints"]["pending_edits"], 2);
-    m.ok("set_cell", json!({"cell": "A3", "input": "three"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A3", "input": "three"}}));
     let wait_for_file = |dir: &std::path::Path| {
         (0..50).find_map(|_| {
             std::thread::sleep(Duration::from_millis(100));
@@ -952,7 +953,7 @@ fn checkpoints_survive_a_hard_kill() {
     assert!(st["checkpoints"]["files"][0]["path"].as_str().unwrap().ends_with(&file), "{st}");
     // Three more: the same file is brought up to date (not a second one).
     for c in ["A4", "A5", "A6"] {
-        m.ok("set_cell", json!({"cell": c, "input": c}));
+        m.ok("execute", json!({"command": "cell.set", "params": {"cell": c, "input": c}}));
     }
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(files_in(&dir).iter().filter(|f| f.contains(".recovered-") && f.ends_with(".xlsx")).count(), 1, "{:?}", files_in(&dir));
@@ -968,28 +969,36 @@ fn checkpoints_survive_a_hard_kill() {
     // Time-based: one change, older than the interval, is written; saving removes the checkpoint.
     let dir = folder("checkpoint-time");
     let mut m = start(&dir, &["--checkpoint-edits", "0", "--checkpoint-secs", "1"]);
-    m.ok("set_cell", json!({"cell": "B2", "input": "42"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B2", "input": "42"}}));
     let file = wait_for_file(&dir).expect("a checkpoint after a second");
-    m.ok("save_workbook", json!({"path": "saved.xlsx"}));
+    m.ok("save", json!({"path": "saved.xlsx"}));
     std::thread::sleep(Duration::from_millis(300));
     assert!(!dir.join(&file).exists(), "the saved file supersedes the checkpoint");
     let st = m.ok("server_status", json!({}));
     assert!(st["memory"]["rss_bytes"].as_u64().unwrap() > 1_000_000, "real memory measurement: {st}");
 }
 
-// The round-trip check (as in WordCraft): open + save in memory, report what would be lost.
+// (item 29.8, owner D2 A) `open` of an .xlsx says what a save would drop (`would_drop`), nothing when nothing would; a file
+// that cannot be checked says so; a text file named .xlsx (no package) has nothing to check.
 #[test]
-fn roundtrip_check_reports_what_a_save_would_keep() {
+fn open_says_what_a_save_would_drop() {
     let dir = folder("roundtrip");
     let mut m = start(&dir, &[]);
-    m.ok("set_cell", json!({"cell": "A1", "input": "kept"}));
-    m.ok("save_workbook", json!({"path": "plain.xlsx"}));
-    let r = m.ok("roundtrip_check", json!({"path": "plain.xlsx"}));
-    assert_eq!(r["lossless"], true, "{r}");
-    for k in ["missingParts", "addedParts", "changedBinaryParts", "missingRelationships", "stories", "problems"] {
-        assert!(r.get(k).is_some(), "{k}: {r}");
-    }
-    let e = m.err("roundtrip_check", json!({"path": "missing.xlsx"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "kept"}}));
+    m.ok("save", json!({"path": "plain.xlsx"}));
+    let r = m.ok("open", json!({"path": "plain.xlsx"}));
+    assert!(r.get("would_drop").is_none() && r.get("save_check").is_none(), "{r}");
+    // Excel's PivotTable options in its 2010 extension, which GridCraft does not keep (ledger 29.8.1)
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/mcp-contract/fixtures/pivot-slicer.xlsx");
+    std::fs::copy(&src, dir.join("pivots.xlsx")).unwrap();
+    let r = m.ok("open", json!({"path": "pivots.xlsx"}));
+    let drop = r["would_drop"].as_array().unwrap_or_else(|| panic!("{r}"));
+    assert!(drop.iter().any(|d| d.as_str().unwrap().contains("pivotTableDefinition")), "{r}");
+    assert!(r["next_step"].as_str().unwrap().contains("would_drop"), "{r}");
+    std::fs::write(dir.join("notes.xlsx"), b"name,amount\nA,1\n").unwrap();
+    let r = m.ok("open", json!({"path": "notes.xlsx"}));
+    assert!(r.get("would_drop").is_none() && r.get("save_check").is_none(), "{r}");
+    let e = m.err("open", json!({"path": "missing.xlsx"}));
     assert_eq!(e["code"], "not_found", "{e}");
 }
 
@@ -1021,7 +1030,7 @@ fn a_large_render_reports_its_progress() {
     let png = dir.join("big.png");
     let id = m.begin(
         "tools/call",
-        json!({"name": "render_sheet", "arguments": {"sheet": "Big", "path": png.to_str().unwrap(), "scale": 1}, "_meta": {"progressToken": "r-1"}}),
+        json!({"name": "render", "arguments": {"sheet": "Big", "path": png.to_str().unwrap(), "scale": 1}, "_meta": {"progressToken": "r-1"}}),
     );
     let r = m.wait_for(&id, 600);
     assert_eq!(r["result"]["isError"], false, "{r}");
@@ -1048,19 +1057,19 @@ fn item26_review_findings_answer_as_they_should() {
     let v = &r["structuredContent"];
     assert!(r["isError"] == true || v["values"].as_array().map(Vec::len) == Some(10), "{v}");
     // 6. an answer with no list to page, over the rule, is cut by structure and saved whole (it was replaced by "too large")
-    m.ok("set_cell", json!({"cell": "J1", "input": "\"".repeat(32_767)}));
-    let g = m.ok("get_cell", json!({"cell": "J1"}));
+    m.ok("execute", json!({"command": "cell.set", "params": {"cell": "J1", "input": "\"".repeat(32_767)}}));
+    let g = m.ok("execute", json!({"command": "cell.get", "params": {"cell": "J1"}}));
     let t = &g["result_truncated"];
     assert!(t["full_result_path"].as_str().is_some_and(|p| std::path::Path::new(p).exists()), "{}", g.to_string().chars().take(300).collect::<String>());
     // 5. a command that answers data and would also open a dialog is not refused
-    let o = m.ok("execute_command", json!({"command": "file.options", "params": {}}));
+    let o = m.ok("execute", json!({"command": "file.options", "params": {}}));
     assert!(o.as_object().is_some_and(|x| !x.is_empty()), "{o}");
     // 10. the text block is the compact JSON
-    let c = m.call("get_cell", json!({"cell": "H1"}));
+    let c = m.call("execute", json!({"command": "cell.get", "params": {"cell": "H1"}}));
     assert!(!c["content"][0]["text"].as_str().unwrap().contains("\n  "), "{c}");
     // 7. an empty .csv opens as a blank sheet
     std::fs::write(dir.join("empty.csv"), b"").unwrap();
-    m.ok("open_workbook", json!({"path": "empty.csv"}));
+    m.ok("open", json!({"path": "empty.csv"}));
     drop(m);
     // 11. a number of seconds past what a duration holds is refused in words, not a panic
     let out = std::process::Command::new(crate::harness::binary()).args(["mcp", "--idle-evict-secs", "1e20"]).output().unwrap();
@@ -1073,7 +1082,7 @@ fn item26_review_findings_answer_as_they_should() {
 fn a_cut_answer_is_saved_whole_in_the_write_root() {
     let dir = folder("cut-root");
     let mut m = start(&dir, &[]);
-    let r = m.call("open_workbook", json!({"path": format!("{}.xlsx", "x".repeat(300_000))}));
+    let r = m.call("open", json!({"path": format!("{}.xlsx", "x".repeat(300_000))}));
     let root = dir.to_string_lossy().to_string();
     let path = r["structuredContent"]["result_truncated"]["full_result_path"].as_str().unwrap_or("").to_string();
     assert!(
@@ -1090,7 +1099,7 @@ fn a_quick_call_gets_no_progress_with_its_answer() {
     let dir = folder("quick-progress");
     let mut m = start(&dir, &[]);
     for i in 0..5 {
-        let id = m.begin("tools/call", json!({"name": "inspect_workbook", "arguments": {}, "_meta": {"progressToken": format!("quick-{i}")}}));
+        let id = m.begin("tools/call", json!({"name": "inspect", "arguments": {}, "_meta": {"progressToken": format!("quick-{i}")}}));
         let r = m.wait(&id);
         assert!(r.get("result").is_some(), "{r}");
     }

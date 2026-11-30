@@ -92,6 +92,16 @@ pub struct DocProps {
     pub created: String,
     #[serde(default)]
     pub modified: String,
+    /// WHIQ (item 29.8): the rest of the file's core properties, kept as the file has them (`dc:language`, `cp:revision`,
+    /// `cp:category`, `cp:contentStatus`): a save dropped them.
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub content_status: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

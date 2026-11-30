@@ -490,6 +490,10 @@ pub fn write_xlsx_into<W: std::io::Write + std::io::Seek>(wb: &Workbook, kind: X
         ("cp:lastModifiedBy", &p.last_modified_by),
         ("cp:keywords", &p.keywords),
         ("dc:description", &p.description),
+        ("dc:language", &p.language),
+        ("cp:revision", &p.revision),
+        ("cp:category", &p.category),
+        ("cp:contentStatus", &p.content_status),
     ] {
         if !v.is_empty() {
             let _ = write!(core, "<{tag}>{}</{tag}>", esc(v));

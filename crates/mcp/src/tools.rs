@@ -58,17 +58,11 @@ fn string(desc: &str) -> Value {
 fn boolean(desc: &str) -> Value {
     json!({"type": "boolean", "description": desc})
 }
-fn int(desc: &str) -> Value {
-    json!({"type": "integer", "minimum": 0, "description": desc})
-}
 fn enumeration(desc: &str, values: &[&str]) -> Value {
     json!({"type": "string", "enum": values, "description": desc})
 }
 fn params_schema() -> Value {
     json!({"type": "object", "description": "Command parameters (see the `params` field of list_commands); omit or {} for defaults"})
-}
-fn color(desc: &str) -> Value {
-    json!({"type": "string", "description": desc})
 }
 fn obj(props: Value, required: &[&str]) -> Value {
     let mut o = json!({"type": "object", "properties": props, "additionalProperties": false});
@@ -115,25 +109,7 @@ fn tool(name: &str, title: &str, desc: &str, schema: Value, hints: Hints) -> Val
 }
 
 const RANGE: &str = "A1-style range, e.g. \"A1:D10\", \"B:B\", \"Sheet2!A1:C3\"";
-const CHART_TYPES: &[&str] = &[
-    "column",
-    "bar",
-    "line",
-    "pie",
-    "doughnut",
-    "area",
-    "scatter",
-    "bubble",
-    "radar",
-    "combo",
-    "histogram",
-    "waterfall",
-    "funnel",
-    "treemap",
-    "sunburst",
-    "boxWhisker",
-    "stock",
-];
+
 const BORDER_PRESETS: &[&str] = &[
     "bottom",
     "top",
@@ -154,6 +130,40 @@ const BORDER_PRESETS: &[&str] = &[
     "diagonalDown",
     "diagonalUp",
 ];
+
+/// The parameters of the command format.range (item 29.8, the tool format_range's arguments): the MCP's own command, so its
+/// parameters are checked here (the engine checks those of its commands).
+pub(crate) fn format_range_schema() -> Value {
+    let color = |d: &str| json!({"type": "string", "description": d});
+    obj(
+        json!({
+            "range": string(RANGE),
+            "bold": boolean("Bold on/off"),
+            "italic": boolean("Italic on/off"),
+            "underline": boolean("Single underline on/off"),
+            "fontName": string("Font family, e.g. \"Calibri\""),
+            "fontSize": {"type": "number", "minimum": 1, "maximum": 409, "description": "Font size in points"},
+            "fontColor": color("Text color \"#RRGGBB\" or \"auto\""),
+            "fillColor": color("Background color \"#RRGGBB\" or \"none\""),
+            "numberFormat": string("Number format name or code"),
+            "horizontalAlign": enumeration("Horizontal alignment", &["left", "center", "right", "justify"]),
+            "wrapText": boolean("Wrap text on/off"),
+            "direction": enumeration("Text direction (reading order): rtl for Arabic, ltr, or context (from the text)", &["context", "ltr", "rtl"]),
+            "borders": {
+                "description": "A border preset name, or {preset, style?, color?}",
+                "oneOf": [
+                    enumeration("Border preset", BORDER_PRESETS),
+                    obj(json!({
+                        "preset": enumeration("Border preset", BORDER_PRESETS),
+                        "style": string("thin|medium|thick|dashed|dotted|double|hair…"),
+                        "color": color("Border color \"#RRGGBB\""),
+                    }), &["preset"]),
+                ],
+            },
+        }),
+        &["range"],
+    )
+}
 
 /// All tools, in `tools/list` order: upstream's, then the WHIQ ones, each with the global
 /// arguments (`caller`, `async`, and `overwrite` on tools that write files).
@@ -184,7 +194,7 @@ fn base_definitions() -> Vec<Value> {
             "list_commands",
             "List commands",
             "List GridCraft commands: id, label, ribbon path, shortcut, a parameter description (`params`) and whether it can run \
-             right now. Use it to discover what execute_command can do (e.g. search \"sort\", \"border\", \"chart\", \"sheet\").",
+             right now. Use it to discover what execute can do (e.g. search \"sort\", \"border\", \"chart\", \"sheet\").",
             obj(json!({"search": string("Case-insensitive substring matched against id, label and ribbon path")}), &[]),
             READ,
         ),
@@ -229,185 +239,15 @@ fn base_definitions() -> Vec<Value> {
             ),
             OVERWRITE,
         ),
-        tool(
-            "set_cell",
-            "Set cell",
-            "Enter one cell exactly as if typed: a number, text, or a formula starting with = (\"=AVERAGE(B2:B9)\"). \
-             Dependent cells recalculate. Returns the command result; use get_cell to read the computed value.",
-            obj(
-                json!({"cell": string("Cell, e.g. \"B7\" or \"Sheet2!C3\""), "input": {"type": ["string", "number", "boolean"], "description": "Typed input: number, text or =formula"}}),
-                &["cell", "input"],
-            ),
-            OVERWRITE,
-        ),
-        tool(
-            "get_cell",
-            "Get cell",
-            "Details of one cell: computed value and type, formula, display text, raw input, spill range, style, merge, comment and hyperlink.",
-            obj(json!({"cell": string("Cell, e.g. \"B7\" or \"Sheet2!C3\"")}), &["cell"]),
-            READ,
-        ),
-        tool(
-            "evaluate_formula",
-            "Evaluate formula",
-            "Evaluate a formula against the active sheet WITHOUT changing any cell, e.g. \"=SUM(B2:B10)/COUNT(B2:B10)\" or \
-             \"=VLOOKUP(\\\"x\\\",A:B,2,FALSE)\". `cell` sets the formula's position for relative references and ROW()/COLUMN().",
-            obj(
-                json!({"formula": string("Formula text, with or without the leading ="), "cell": string("Evaluate as if in this cell (default: active cell)")}),
-                &["formula"],
-            ),
-            READ,
-        ),
-        tool(
-            "select",
-            "Select",
-            "Set the selection (what commands without a `range` param act on). Multiple areas with commas: \"A1:B2,D4\". \
-             A \"Sheet2!A1\" prefix switches sheets.",
-            obj(
-                json!({"range": string(RANGE), "active": string("Active cell inside the selection (default: top-left of the last area)")}),
-                &["range"],
-            ),
-            SET,
-        ),
-        tool(
-            "format_range",
-            "Format range",
-            "Apply several formats to a range in one call: bold, italic, underline, font name/size, font color, fill color, number \
-             format, horizontal alignment, wrap, borders. Colors are \"#RRGGBB\" (fontColor also \"auto\", fillColor also \"none\"). \
-             numberFormat is a name (General, Number, Currency, Accounting, Comma, Percentage, Short Date, Long Date, Time, Fraction, \
-             Scientific, Text) or a format code (\"#,##0.00\", \"0%\", \"yyyy-mm-dd\"). Each property runs one command; the result \
-             lists them.",
-            obj(
-                json!({
-                    "range": string(RANGE),
-                    "bold": boolean("Bold on/off"),
-                    "italic": boolean("Italic on/off"),
-                    "underline": boolean("Single underline on/off"),
-                    "fontName": string("Font family, e.g. \"Calibri\""),
-                    "fontSize": {"type": "number", "minimum": 1, "maximum": 409, "description": "Font size in points"},
-                    "fontColor": color("Text color \"#RRGGBB\" or \"auto\""),
-                    "fillColor": color("Background color \"#RRGGBB\" or \"none\""),
-                    "numberFormat": string("Number format name or code"),
-                    "horizontalAlign": enumeration("Horizontal alignment", &["left", "center", "right", "justify"]),
-                    "wrapText": boolean("Wrap text on/off"),
-                    "direction": enumeration("Text direction (reading order): rtl for Arabic, ltr, or context (from the text)", &["context", "ltr", "rtl"]),
-                    "borders": {
-                        "description": "A border preset name, or {preset, style?, color?}",
-                        "oneOf": [
-                            enumeration("Border preset", BORDER_PRESETS),
-                            obj(json!({
-                                "preset": enumeration("Border preset", BORDER_PRESETS),
-                                "style": string("thin|medium|thick|dashed|dotted|double|hair…"),
-                                "color": color("Border color \"#RRGGBB\""),
-                            }), &["preset"]),
-                        ],
-                    },
-                }),
-                &["range"],
-            ),
-            SET,
-        ),
-        tool(
-            "insert_chart",
-            "Insert chart",
-            "Insert a chart from a data range (first row/column used as series names and categories, like Excel). Returns the chart id. \
-             Scatter charts draw each series as a solid straight line with markers (Excel's \"Scatter with Straight Lines and \
-             Markers\") unless `line` / `markers` say otherwise; `line_width` and `color` style every series' line.",
-            obj(
-                json!({
-                    "range": string("Source data range including headers, e.g. \"A1:C6\""),
-                    "type": enumeration("Chart type", CHART_TYPES),
-                    "subtype": enumeration("Variant (optional); scatter: lines = straight lines without markers", &["clustered", "stacked", "stacked100", "markers", "lines"]),
-                    "title": string("Chart title"),
-                    "at": string("Top-left anchor cell (default: right of the data)"),
-                    "line": boolean("Scatter: draw a solid straight line through each series' points (default true; false = markers only)"),
-                    "markers": boolean("Scatter: draw a marker at each point (default true; false = the line alone)"),
-                    "line_width": {"type": "number", "exclusiveMinimum": 0, "maximum": 20, "description": "Scatter: line width in points (default 2.25)"},
-                    "color": color("Scatter: one line/marker color \"#RRGGBB\" for every series (default: the theme's accent colors, one per series)"),
-                    "x_title": string("Category (x) axis title"),
-                    "y_title": string("Value (y) axis title"),
-                    "y2_title": string("Secondary value axis title (a combo with a series on the secondary axis)"),
-                    "series": {
-                        "type": "array",
-                        "description": "Per series, in the order the range makes them: its own `type` and whether it is plotted on the `secondary` axis. \
-                                        A series of another type or on the secondary axis makes a combo, e.g. [{\"type\": \"column\"}, {\"type\": \"line\", \"secondary\": true}] \
-                                        for columns with a line on a second axis. An existing chart's series: execute_command chart.setSeries {chart, series: n, secondary, type}.",
-                        "items": {"type": "object", "properties": {
-                            "type": {"type": "string", "enum": ["column", "bar", "line", "area", "scatter"]},
-                            "secondary": {"type": "boolean"},
-                            "name": {"type": "string"},
-                            "color": {"type": "string"}
-                        }}
-                    },
-                }),
-                &["range", "type"],
-            ),
-            ADD,
-        ),
-        tool(
-            "create_table",
-            "Create table",
-            "Format a range as an Excel table (structured references, banded rows, filter buttons). The first row is the header by default.",
-            obj(
-                json!({
-                    "range": string("Range including the header row, e.g. \"A1:D20\""),
-                    "style": string("Table style, e.g. \"TableStyleMedium2\" (default), \"TableStyleLight9\""),
-                    "header": boolean("First row holds headers (default true)"),
-                    "name": string("Table name (default Table1, Table2…)"),
-                }),
-                &["range"],
-            ),
-            ADD,
-        ),
-        tool(
-            "sort_range",
-            "Sort range",
-            "Sort a range by one or more columns. keys: [{\"column\":\"B\",\"order\":\"desc\"}, …] or just [\"B\"]. Without `range` the \
-             current region around the selection is sorted; header detection follows Excel unless `header` is given.",
-            obj(
-                json!({
-                    "range": string(RANGE),
-                    "keys": {
-                        "type": "array",
-                        "minItems": 1,
-                        "description": "Sort levels, most significant first",
-                        "items": {"oneOf": [
-                            string("Column letter, e.g. \"B\" (ascending)"),
-                            obj(json!({"column": string("Column letter, e.g. \"B\""), "order": enumeration("Sort order", &["asc", "desc"])}), &["column"]),
-                        ]},
-                    },
-                    "header": boolean("The first row is a header (kept in place)"),
-                }),
-                &["keys"],
-            ),
-            SET,
-        ),
-        tool(
-            "filter",
-            "Filter",
-            "Filter rows by a column (turns on AutoFilter on the current region, or `range`, when needed). Give `values` (keep rows whose \
-             cell text is one of them), `custom` ({op:\">\", value:\"10\", op2?, value2?, and?}), `top` ({count, bottom?, percent?}), or \
-             clear:true to remove this column's filter.",
-            obj(
-                json!({
-                    "column": string("Column letter, e.g. \"C\""),
-                    "range": string("Data range to filter (default: the current region of the selection)"),
-                    "values": {"type": "array", "items": {"type": ["string", "number", "boolean"]}, "description": "Values to keep"},
-                    "custom": {"type": "object", "description": "Custom criteria: {op: \"=\"|\"<>\"|\">\"|\">=\"|\"<\"|\"<=\"|\"beginsWith\"|\"contains\"…, value, op2?, value2?, and?: bool}"},
-                    "top": {"type": "object", "description": "Top/bottom N: {count, bottom?: bool, percent?: bool}"},
-                    "blanks": boolean("Also keep blank cells"),
-                    "clear": boolean("Clear this column's filter"),
-                }),
-                &["column"],
-            ),
-            SET,
-        ),
         // ----- files -----
         tool(
             "open_workbook",
             "Open workbook",
             "Open a workbook file (.xlsx, .xlsm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json) and make it active. Excel 97-2003 .xls imports values, formulas and number formats; XLSB and ODS import worksheet data and cached formula values only; check the returned warnings.",
-            obj(json!({"path": string("File path"), "password": string("The password of a password-protected workbook (xlsx, xlsm, xls)")}), &["path"]),
+            obj(
+                json!({"path": string("File path"), "password": string("The password of a password-protected workbook (xlsx, xlsm, xls)")}),
+                &["path"],
+            ),
             SET,
         ),
         tool(
@@ -425,24 +265,12 @@ fn base_definitions() -> Vec<Value> {
             obj(json!({"sample": enumeration("Sample workbook", &["budget", "sales", "grades"])}), &[]),
             ADD,
         ),
-        tool("undo", "Undo", "Undo the last change(s) to the active workbook.", obj(json!({"steps": int("Number of steps (default 1)")}), &[]), ADD),
-        tool("redo", "Redo", "Redo the last undone change(s).", obj(json!({"steps": int("Number of steps (default 1)")}), &[]), ADD),
         tool(
             "screenshot",
             "Screenshot",
             "Save a PNG screenshot of the GridCraft window to `path`. Desktop app only (`gridcraft-cli mcp --connect 7979`).",
             obj(json!({"path": string("Output PNG path")}), &["path"]),
             OVERWRITE,
-        ),
-        tool(
-            "list_functions",
-            "List functions",
-            "List worksheet functions: name, category, signature and description. Filter with `search` (name or description) or `category`.",
-            obj(
-                json!({"search": string("Substring of the name or description"), "category": string("Category, e.g. \"Math & Trig\", \"Lookup & Reference\"")}),
-                &[],
-            ),
-            READ,
         ),
     ]
 }
@@ -500,7 +328,11 @@ fn schema_matches(schema: &Value, v: &Value) -> bool {
 pub(crate) fn check_arguments(name: &str, args: &Value) -> Result<(), String> {
     let defs = crate::whiq::all_definitions();
     let def = defs.iter().find(|d| d["name"] == name).ok_or_else(|| format!("unknown tool `{name}`"))?;
-    let schema = &def["inputSchema"];
+    check_against(name, &def["inputSchema"], args)
+}
+
+/// `args` against a JSON schema: required, unknown, types, enums, oneOf shapes and bounds (`name` names it in the message).
+pub(crate) fn check_against(name: &str, schema: &Value, args: &Value) -> Result<(), String> {
     let Some(a) = args.as_object() else { return Err("tool arguments must be an object".into()) };
     for r in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         if a.get(r).is_none_or(Value::is_null) {
@@ -525,7 +357,10 @@ pub(crate) fn check_arguments(name: &str, args: &Value) -> Result<(), String> {
                 other => other.to_string(),
             };
             let got = match v {
-                Value::String(t) => format!("the text {v}{}", if t.trim().parse::<f64>().is_ok() || matches!(t.trim(), "true" | "false") { ": send it without quotes" } else { "" }),
+                Value::String(t) => format!(
+                    "the text {v}{}",
+                    if t.trim().parse::<f64>().is_ok() || matches!(t.trim(), "true" | "false") { ": send it without quotes" } else { "" }
+                ),
                 Value::Number(_) => format!("the number {v}"),
                 Value::Bool(_) => format!("{v}"),
                 Value::Array(_) => "a list".to_string(),
@@ -618,7 +453,7 @@ pub(crate) fn pick(a: &Args, keys: &[&str]) -> Value {
     Value::Object(keys.iter().filter_map(|k| a.get(*k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect())
 }
 
-fn format_range(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
+pub(crate) fn format_range(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
     let range = req_str(a, "range")?;
     let mut steps: Vec<(&str, Value)> = Vec::new();
     let r = json!(range);
@@ -686,8 +521,9 @@ fn format_range(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
     Ok(json!({"range": range, "applied": applied}))
 }
 
-fn sort_range(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
-    let keys = a.get("keys").and_then(Value::as_array).ok_or("`keys` must be an array")?;
+/// The sort keys checked and made explicit: a column letter or {column, order}, "B" or "B desc" (item 29.8: shared by the command
+/// data.sort, which a removed tool was).
+pub(crate) fn sort_keys(keys: &[Value]) -> Result<Vec<Value>, String> {
     if keys.is_empty() {
         return Err("`keys` needs at least one sort level".into());
     }
@@ -722,22 +558,19 @@ fn sort_range(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
                 let col = column(o.get("column").and_then(Value::as_str).ok_or("each sort key object needs `column` (a column letter)")?)?;
                 o.insert("column".into(), json!(col));
                 // AGREED LIMIT (owner, 2026-11-28): ascending when a key gives no order — the sort order of a key — why: item 26 rule 4, "Defaults - agreed", Excel's own default — arbitrary by agreement.
-                o.entry("order").or_insert(json!("asc"));
+                let order = match o.get("order") {
+                    None | Some(Value::Null) => "asc",
+                    Some(Value::String(x)) if matches!(x.to_ascii_lowercase().as_str(), "asc" | "ascending") => "asc",
+                    Some(Value::String(x)) if matches!(x.to_ascii_lowercase().as_str(), "desc" | "descending") => "desc",
+                    Some(x) => return Err(format!("sort key on column {col}: `order` must be asc or desc (got {x})")),
+                };
+                o.insert("order".into(), json!(order));
                 Value::Object(o)
             }
             _ => return Err("each sort key is a column letter or {column, order}".into()),
         });
     }
-    let mut p = pick(a, &["range", "header"]);
-    p["keys"] = Value::Array(norm);
-    exec(b, "data.sort", p)
-}
-
-fn filter(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
-    if let Some(r) = a.get("range").and_then(Value::as_str) {
-        exec(b, "selection.set", json!({"range": r}))?;
-    }
-    exec(b, "data.filterBy", pick(a, &["column", "values", "custom", "top", "blanks", "clear"]))
+    Ok(norm)
 }
 
 fn save_workbook(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
@@ -757,6 +590,25 @@ fn screenshot(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
     b.call("ui.screenshot", json!({"path": req_str(a, "path")?}))
 }
 
+/// The command formulas.evaluate as the agent gives it (item 29.8, was the tool `evaluate_formula`): a formula with or without its
+/// `=`, worked out without writing it, with the engine's corrections and warnings.
+pub(crate) fn evaluate_formula(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
+    let f = req_str(a, "formula")?;
+    let formula = if f.starts_with('=') { f.to_string() } else { format!("={f}") };
+    let mut p = pick(a, &["cell"]);
+    p["formula"] = json!(formula);
+    p["report"] = json!(true);
+    // WHIQ: the engine reads the formula as a cell write does (errors, corrections, warnings).
+    let v = exec(b, "formulas.evaluate", p)?;
+    let mut out = json!({"formula": formula, "result": v["result"]});
+    for k in ["corrected_to", "warnings"] {
+        if let Some(x) = v.get(k) {
+            out[k] = x.clone();
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> {
     match name {
         "execute_command" => {
@@ -772,59 +624,12 @@ pub(crate) fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Valu
         "inspect_workbook" => b.call("document.inspect", json!({})),
         "read_range" => b.call("sheet.read", pick(a, &["range", "sheet", "formulas", "formatted"])),
         "write_range" => exec(b, "range.setValues", pick(a, &["range", "values"])),
-        "set_cell" => exec(b, "cell.set", pick(a, &["cell", "input"])),
-        "get_cell" => exec(b, "cell.get", pick(a, &["cell"])),
-        "evaluate_formula" => {
-            let f = req_str(a, "formula")?;
-            let formula = if f.starts_with('=') { f.to_string() } else { format!("={f}") };
-            let mut p = pick(a, &["cell"]);
-            p["formula"] = json!(formula);
-            p["report"] = json!(true);
-            // WHIQ: the engine reads the formula as set_cell does (errors, corrections, warnings).
-            let v = exec(b, "formulas.evaluate", p)?;
-            let mut out = json!({"formula": formula, "result": v["result"]});
-            for k in ["corrected_to", "warnings"] {
-                if let Some(x) = v.get(k) {
-                    out[k] = x.clone();
-                }
-            }
-            Ok(out)
-        }
-        "select" => exec(b, "selection.set", pick(a, &["range", "active"])),
-        "format_range" => format_range(b, a),
-        "insert_chart" => {
-            let mut p = pick(
-                a,
-                &["range", "type", "subtype", "title", "at", "line", "markers", "line_width", "color", "x_title", "y_title", "y2_title", "series"],
-            );
-            // WHIQ: a scatter chart is drawn with straight lines unless `line: false` (or subtype lines, no markers).
-            let scatter = p.get("type").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("scatter"));
-            let subtype = p.get("subtype").and_then(Value::as_str).unwrap_or("");
-            if scatter && p.get("line").is_none() && !subtype.eq_ignore_ascii_case("lines") {
-                p["line"] = json!(true);
-            }
-            exec(b, "insert.chart", p)
-        }
         // WHIQ (item 26, fault B15): `header` left out is true, as the tool says (the engine guesses like Excel's dialog, and a first row
         // holding one number was guessed headerless: a Column1… row was inserted and the data pushed down)
-        "create_table" => {
-            let mut p = pick(a, &["range", "style", "header", "name"]);
-            if p.get("header").is_none_or(Value::is_null)
-                && let Some(o) = p.as_object_mut()
-            {
-                o.insert("header".into(), json!(true));
-            }
-            exec(b, "insert.table", p)
-        }
-        "sort_range" => sort_range(b, a),
-        "filter" => filter(b, a),
         "open_workbook" => exec(b, "file.open", pick(a, &["path", "password"])),
         "save_workbook" => save_workbook(b, a),
         "new_workbook" => exec(b, "file.new", pick(a, &["sample"])),
-        "undo" => exec(b, "edit.undo", pick(a, &["steps"])),
-        "redo" => exec(b, "edit.redo", pick(a, &["steps"])),
         "screenshot" => screenshot(b, a),
-        "list_functions" => exec(b, "formulas.functions", pick(a, &["search", "category"])),
         other => crate::whiq::dispatch_extra(b, other, a),
     }
 }

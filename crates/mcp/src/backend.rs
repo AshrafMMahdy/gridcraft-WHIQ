@@ -34,6 +34,16 @@ impl DocSnapshot {
     }
 }
 
+/// WHIQ (item 29.8): what an answer's `documents_touched` is worked out from — each open document's handle, file, revision (bumped by
+/// every change) and saves (bumped by every save to its file).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocState {
+    pub handle: String,
+    pub path: Option<String>,
+    pub revision: u64,
+    pub saves: u64,
+}
+
 /// WHIQ: an open document as server_status lists it.
 #[derive(Clone, Debug)]
 pub struct OpenDoc {
@@ -74,6 +84,10 @@ pub trait Backend {
     /// WHIQ: whether documents have handles here (the headless server; a running app has none).
     fn has_handles(&self) -> bool {
         false
+    }
+    /// WHIQ (item 29.8): every open document's state (none where the backend cannot say).
+    fn doc_states(&self) -> Vec<DocState> {
+        vec![]
     }
     /// WHIQ: the handle of the active document (`None` when the backend has no handles).
     fn active_document(&self) -> Option<String> {
@@ -161,6 +175,11 @@ impl Remote {
     }
 
     fn roundtrip(&mut self, line: &str) -> std::io::Result<String> {
+        // a connection the app closed since the last call (it restarted) is opened again before anything is sent on it: a request
+        // written into a closed connection counts as sent and is never resent (A38)
+        if self.conn.as_ref().is_some_and(|(_, w)| !open(w)) {
+            self.conn = None;
+        }
         if self.conn.is_none() {
             self.reconnect()?;
         }
@@ -180,6 +199,17 @@ impl Remote {
     }
 }
 
+/// Whether the app still holds the connection open: nothing is waiting to be read on it, not its end (a closed one reads 0 bytes at
+/// once; a reply that came after its call was answered is not ours either).
+fn open(w: &TcpStream) -> bool {
+    if w.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut b = [0u8; 1];
+    let alive = matches!(w.peek(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+    w.set_nonblocking(false).is_ok() && alive
+}
+
 impl Backend for Remote {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
@@ -193,7 +223,7 @@ impl Backend for Remote {
             Err(e) if self.sent => {
                 self.conn = None;
                 return Err(format!(
-                    "the GridCraft app at {} did not answer ({e}): the command may have run there; inspect_workbook shows the workbook before you try again",
+                    "the GridCraft app at {} did not answer ({e}): the command may have run there; inspect shows the workbook before you try again",
                     self.addr
                 ));
             }

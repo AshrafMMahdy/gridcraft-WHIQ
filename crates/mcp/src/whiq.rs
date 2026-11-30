@@ -52,7 +52,6 @@ pub(crate) fn files_meta(name: &str) -> Option<Value> {
     let (read, opens): (&[&str], bool) = match name {
         "open_workbook" => (&["path"], true),
         "new_workbook" | "build_workbook" => (&[], true),
-        "roundtrip_check" => (&["path"], false),
         // WHIQ: a preview or read of a file names it; the call leaves the active workbook as it was.
         "render_preview" | "export_markdown" => (&["path"], false),
         _ => return None,
@@ -102,19 +101,23 @@ impl Eviction {
                     lost.as_deref().unwrap_or_default()
                 ),
                 match o {
-                    Some(o) => format!("tell the user; call open_workbook with path \"{o}\" (the last saved state) and make those changes again"),
-                    None => "tell the user; the workbook was never saved: call new_workbook and build it again".to_string(),
+                    Some(o) => format!("tell the user; call open with path \"{o}\" (the last saved state) and make those changes again"),
+                    None => "tell the user; the workbook was never saved: call new and build it again".to_string(),
                 },
             ),
             (Some(r), _) => (
                 format!("{}; your work is auto-saved at {}", self.reason, r.display()),
-                format!("call open_workbook with path \"{}\" and carry on", r.display()),
+                format!("call open with path \"{}\" and carry on", r.display()),
             ),
-            (None, Some(o)) => (format!("{}; it had no unsaved changes", self.reason), format!("call open_workbook with path \"{o}\" and carry on")),
-            (None, None) => (format!("{}; it had no unsaved changes", self.reason), "call new_workbook or open_workbook to carry on".to_string()),
+            (None, Some(o)) => (format!("{}; it had no unsaved changes", self.reason), format!("call open with path \"{o}\" and carry on")),
+            (None, None) => (format!("{}; it had no unsaved changes", self.reason), "call new or open to carry on".to_string()),
         };
         let lost_others: Vec<String> = self.docs.iter().skip(1).filter_map(|d| d.lost.as_ref().map(|w| format!("{} ({w})", d.handle))).collect();
-        let reason = if lost_others.is_empty() { reason } else { format!("{reason}; the unsaved work of {} could NOT be auto-saved and is lost", lost_others.join(", ")) };
+        let reason = if lost_others.is_empty() {
+            reason
+        } else {
+            format!("{reason}; the unsaved work of {} could NOT be auto-saved and is lost", lost_others.join(", "))
+        };
         let reason = if self.others.is_empty() {
             reason
         } else {
@@ -172,9 +175,12 @@ fn save_evicted(name: &str, a: &Value, ev: &Eviction, overwrite: bool) -> Option
     if let Some(why) = doc.and_then(|d| d.lost.as_ref()) {
         return Some(Err(ToolError::new(
             "evicted",
-            format!("not saved: the server closed this workbook ({}) and could not auto-save its unsaved work ({why}), so the changes since it was last saved are lost", ev.reason),
-            original.as_ref().map_or("tell the user; call new_workbook and build it again, then save".to_string(), |o| {
-                format!("tell the user; call open_workbook with path \"{o}\" (the last saved state), make those changes again, then save")
+            format!(
+                "not saved: the server closed this workbook ({}) and could not auto-save its unsaved work ({why}), so the changes since it was last saved are lost",
+                ev.reason
+            ),
+            original.as_ref().map_or("tell the user; call new and build it again, then save".to_string(), |o| {
+                format!("tell the user; call open with path \"{o}\" (the last saved state), make those changes again, then save")
             }),
         )));
     }
@@ -212,7 +218,7 @@ fn save_evicted(name: &str, a: &Value, ev: &Eviction, overwrite: bool) -> Option
             "saved_from": abs(&source),
             "evicted": {"reason": ev.reason, "recovered_path": recovered.as_ref().map(|p| p.display().to_string()), "original_path": original},
             "next_step": format!(
-                "saved. The workbook had been closed by the server ({}); the save wrote its work from {source}. Call open_workbook {{path: \"{}\"}} to edit it further",
+                "saved. The workbook had been closed by the server ({}); the save wrote its work from {source}. Call open {{path: \"{}\"}} to edit it further",
                 ev.reason,
                 abs(&target)
             ),
@@ -342,15 +348,8 @@ pub fn definitions() -> Vec<Value> {
             "Progress and result of a job: status (running, done, failed, cancelled), progress 0..1, stage, steps and the stages \
              passed, then its result (or error). Long work (opening a very large file, a full recalculation, exporting or \
              rendering many pages, or any call that runs past --job-after-ms) answers with a job_id at once; poll this tool \
-             with it. The result survives client timeouts. Without job_id: every job this server knows, like list_jobs.",
+             with it. The result survives client timeouts. Without job_id: every job this server knows, each with its status and progress.",
             obj(json!({"job_id": string("The job id a call returned, e.g. \"job-3\"")}), &[]),
-            crate::tools::READ,
-        ),
-        tool(
-            "list_jobs",
-            "List jobs",
-            "Every job this server knows (running and finished, newest 200): job_id, tool, status, progress, stage, elapsed time.",
-            obj(json!({}), &[]),
             crate::tools::READ,
         ),
         tool(
@@ -376,15 +375,6 @@ pub fn definitions() -> Vec<Value> {
                 &["path"],
             ),
             crate::tools::SET,
-        ),
-        tool(
-            "roundtrip_check",
-            "Round-trip check",
-            "Open and save an .xlsx/.xlsm in memory (without touching the open workbook or the file) and report whether anything \
-             would be dropped: parts, relationships, binary parts, and the elements of every XML part. Use it on a customer's file \
-             before editing it.",
-            obj(json!({"path": string("The .xlsx or .xlsm file")}), &["path"]),
-            crate::tools::READ,
         ),
     ];
     v.extend(more_definitions());
@@ -465,121 +455,6 @@ fn preview_definitions() -> Vec<Value> {
              `structuredContent.markdown` (and the second content block).",
             obj(md, &[]),
             crate::tools::READ,
-        ),
-        tool(
-            "find",
-            "Find",
-            "Find text or a value across the workbook (or one `sheet`) and answer with every match: {sheet, cell, value}. \
-             Matches the displayed text by default (look_in: formulas matches formula text, e.g. \"VLOOKUP\"); \
-             match_case and whole_cell as in Excel's Find. No match is an empty list, not an error.",
-            obj(
-                json!({
-                    "what": {"type": ["string", "number"], "description": "The text or number to find"},
-                    "sheet": string("Only this sheet (default: every sheet)"),
-                    "look_in": enumeration("values (default: what the cells show) or formulas (formula text, constants as typed)", &["values", "formulas"]),
-                    "match_case": boolean("Match upper and lower case exactly (default false)"),
-                    "whole_cell": boolean("The whole cell must match (default false: a part of it is enough)"),
-                    "by_columns": boolean("List matches column by column (default: row by row)"),
-                }),
-                &["what"],
-            ),
-            crate::tools::READ,
-        ),
-        tool(
-            "find_replace",
-            "Find and replace",
-            "Replace text in every cell that contains it, across the workbook (or one `sheet`), as Excel's Replace All: \
-             constants and formula text (\"Sheet1\" → \"Data\" in references too). Answers {replaced, cells: [{sheet, \
-             cell}]}; one undo step.",
-            obj(
-                json!({
-                    "what": {"type": ["string", "number"], "description": "The text or number to find"},
-                    "with": {"type": ["string", "number"], "description": "The replacement (\"\" removes it)"},
-                    "sheet": string("Only this sheet (default: every sheet)"),
-                    "match_case": boolean("Match upper and lower case exactly (default false)"),
-                    "whole_cell": boolean("Replace only cells whose whole content matches (default false)"),
-                }),
-                &["what", "with"],
-            ),
-            crate::tools::OVERWRITE,
-        ),
-        tool(
-            "add_comment",
-            "Add comment",
-            "Add a comment (threaded, default) or a note (`note: true`) to a cell; `caller` (or --author) is its author.",
-            obj(
-                json!({
-                    "cell": string("Cell, e.g. \"B7\" or \"Sheet2!C3\""),
-                    "text": string("The comment's text"),
-                    "note": boolean("A note (the yellow kind) instead of a threaded comment"),
-                }),
-                &["cell", "text"],
-            ),
-            crate::tools::ADD,
-        ),
-        tool(
-            "list_comments",
-            "List comments",
-            "Every comment and note in the workbook (or one `sheet`): {sheet, cell, kind: comment|note, author, text, replies, resolved}.",
-            obj(json!({"sheet": string("Only this sheet (default: every sheet)")}), &[]),
-            crate::tools::READ,
-        ),
-        tool(
-            "delete_comment",
-            "Delete comment",
-            "Delete the comment or note on a cell (get_cell shows it; inspect_workbook lists them per sheet).",
-            obj(json!({"cell": string("Cell, e.g. \"B7\" or \"Sheet2!C3\"")}), &["cell"]),
-            crate::tools::OVERWRITE,
-        ),
-        tool(
-            "define_name",
-            "Define name",
-            "Create a named range or constant (or change one, with `old_name`): {name, refers_to: \"=Sheet1!$A$2:$A$20\", scope?}. \
-             A custom function is a name whose refers_to is a LAMBDA, as in Excel 365: refers_to \"=LAMBDA(qty,rate,qty*rate)\" \
-             makes =NAME(B2,C2) usable in any cell (saved as Excel saves it; no VBA). inspect_workbook lists the names.",
-            obj(
-                json!({
-                    "name": string("The name, e.g. \"Rates\""),
-                    "refers_to": string("What it stands for: \"=Sheet1!$B$2:$B$13\", \"=0.15\""),
-                    "scope": string("\"Workbook\" (default) or a sheet name"),
-                    "comment": string("A description"),
-                    "old_name": string("Change this existing name instead of adding one"),
-                }),
-                &["name", "refers_to"],
-            ),
-            crate::tools::SET,
-        ),
-        tool(
-            "delete_name",
-            "Delete name",
-            "Delete a defined name (formulas that use it show #NAME?).",
-            obj(json!({"name": string("The name"), "scope": string("\"Workbook\" or a sheet name (default: every scope)")}), &["name"]),
-            crate::tools::OVERWRITE,
-        ),
-        tool(
-            "delete_sheet",
-            "Delete sheet",
-            "Delete a worksheet with everything on it (a workbook keeps at least one visible sheet). Undo brings it back.",
-            obj(json!({"sheet": {"type": ["string", "integer"], "minimum": 0, "description": "The sheet to delete: its name (text), or its 0-based index (a number)"}}), &["sheet"]),
-            crate::tools::ANY,
-        ),
-        tool(
-            "delete_chart",
-            "Delete chart",
-            "Delete a chart: by its `chart` id (inspect_workbook lists each sheet's charts with their ids), default the last chart of the sheet.",
-            obj(json!({"chart": int("The chart's id"), "sheet": string("Sheet name (default: the active sheet)")}), &[]),
-            crate::tools::OVERWRITE,
-        ),
-        tool(
-            "delete_table",
-            "Delete table",
-            "Remove a formatted table (Excel's Convert to Range): its cells and their look stay, the table, its filter \
-             buttons and structured references go. clear: true also clears its cells.",
-            obj(
-                json!({"table": string("The table's name (inspect_workbook lists them)"), "clear": boolean("Also clear the cells it covered (default false)")}),
-                &["table"],
-            ),
-            crate::tools::OVERWRITE,
         ),
         tool(
             "batch",
@@ -678,9 +553,6 @@ fn more_definitions() -> Vec<Value> {
 
 /// The authoring and in-place editing tools.
 fn editing_definitions() -> Vec<Value> {
-    let rows = || string("Rows, e.g. \"5\" or \"5:7\"");
-    let cols = || string("Columns, e.g. \"C\" or \"C:E\"");
-    let sheet = || string("Sheet name (default: the active sheet)");
     vec![
         tool(
             "build_workbook",
@@ -725,88 +597,6 @@ fn editing_definitions() -> Vec<Value> {
             obj(json!({"discard": boolean("Close even with unsaved changes (they are lost). Default false")}), &[]),
             crate::tools::OVERWRITE,
         ),
-        tool(
-            "recalculate",
-            "Recalculate",
-            "Recalculate every formula in the workbook now (the cached values a saved file carries) and list the cells that \
-             evaluate to errors (#DIV/0!, #REF!, #NAME?…).",
-            obj(json!({}), &[]),
-            crate::tools::SET,
-        ),
-        tool(
-            "insert_rows",
-            "Insert rows",
-            "Insert empty rows above `rows` (formulas, charts, tables and names adjust).",
-            obj(json!({"rows": rows(), "sheet": sheet()}), &["rows"]),
-            crate::tools::ADD,
-        ),
-        tool(
-            "insert_columns",
-            "Insert columns",
-            "Insert empty columns left of `cols` (formulas, charts, tables and names adjust).",
-            obj(json!({"cols": cols(), "sheet": sheet()}), &["cols"]),
-            crate::tools::ADD,
-        ),
-        tool(
-            "delete_rows",
-            "Delete rows",
-            "Delete whole rows (cells below move up; references to them become #REF!).",
-            obj(json!({"rows": rows(), "sheet": sheet()}), &["rows"]),
-            crate::tools::ANY,
-        ),
-        tool(
-            "delete_columns",
-            "Delete columns",
-            "Delete whole columns (cells to the right move left; references to them become #REF!).",
-            obj(json!({"cols": cols(), "sheet": sheet()}), &["cols"]),
-            crate::tools::ANY,
-        ),
-        tool(
-            "rename_sheet",
-            "Rename sheet",
-            "Rename a sheet; formulas, charts and names that refer to it follow.",
-            obj(json!({"sheet": string("The sheet to rename (default: the active sheet)"), "name": string("New name")}), &["name"]),
-            crate::tools::SET,
-        ),
-        tool(
-            "add_sheet",
-            "Add sheet",
-            "Add a worksheet (and make it active).",
-            obj(json!({"name": string("Name (default Sheet2, Sheet3…)"), "before": int("Position (0-based); default: after the last")}), &[]),
-            crate::tools::ADD,
-        ),
-        tool(
-            "conditional_format",
-            "Conditional format",
-            "Add a conditional format to a range: {range, rule: {type: cellIs|expression|containsText|duplicate|top10|aboveAverage|colorScale|dataBar|iconSet…, operator?, value?, formula?, preset?: lightRedFill|greenFill…}}.",
-            obj(
-                json!({"range": string("Range, e.g. \"B2:B50\""), "rule": {"type": "object", "description": "The rule (see home.conditionalFormat in list_commands)"}}),
-                &["range", "rule"],
-            ),
-            crate::tools::ADD,
-        ),
-        tool(
-            "data_validation",
-            "Data validation",
-            "Set data validation on a range: {range, type: list|whole|decimal|date|time|textLength|custom, formula1 (e.g. \"Yes,No\" or \"=$H$2:$H$9\"), operator?, formula2?, inputMessage?, errorMessage?} or clear: true.",
-            obj(
-                json!({
-                    "range": string("Range, e.g. \"C2:C100\""),
-                    "type": enumeration("Validation type", &["any", "whole", "decimal", "list", "date", "time", "textLength", "custom"]),
-                    "operator": string("between|notBetween|equal|notEqual|greater|less|greaterOrEqual|lessOrEqual"),
-                    "formula1": string("First value or formula; for a list, the items separated by commas"),
-                    "formula2": string("Second value (between / notBetween)"),
-                    "inputTitle": string("Input message title"),
-                    "inputMessage": string("Input message"),
-                    "errorTitle": string("Error alert title"),
-                    "errorMessage": string("Error alert message"),
-                    "errorStyle": enumeration("Error alert style", &["stop", "warning", "information"]),
-                    "clear": boolean("Remove validation from the range"),
-                }),
-                &["range"],
-            ),
-            crate::tools::SET,
-        ),
     ]
 }
 
@@ -833,20 +623,19 @@ pub(crate) fn dispatch_extra(b: &mut dyn Backend, name: &str, a: &Args) -> Resul
             }
             let mut v = exec(b, "file.build", p)?;
             v["next_step"] = json!(if a.get("path").is_some() {
-                "the workbook is saved and open: edit it further, or render_sheet to look at it"
+                "the workbook is saved and open: edit it further, or render to look at it"
             } else {
-                "the workbook is open: save_workbook with a path to keep it"
+                "the workbook is open: save with a path to keep it"
             });
             Ok(v)
         }
-        "recalculate" => exec(b, "formulas.recalculate", json!({})),
         "close_workbook" => {
             let handle = b.active_document();
             let discard = a.get("discard").and_then(Value::as_bool).unwrap_or(false);
             // (item 26, B56: closing unsaved work without `discard` only queued the desktop's "save changes?" dialog, which a call
             // with no window refuses — so the unsaved work is said here, before the close)
             if !discard && exec(b, "document.inspect", json!({}))?["dirty"] == true {
-                return Err("the workbook has unsaved changes: save_workbook it first, or pass discard: true to close it anyway".into());
+                return Err("the workbook has unsaved changes: save it first, or pass discard: true to close it anyway".into());
             }
             let r = exec(b, "file.close", json!({"force": true}))?;
             if r["closed"] != true {
@@ -854,109 +643,84 @@ pub(crate) fn dispatch_extra(b: &mut dyn Backend, name: &str, a: &Args) -> Resul
             }
             Ok(json!({"closed": handle, "active_document": b.active_document()}))
         }
-        "roundtrip_check" => {
-            let path = a.get("path").and_then(Value::as_str).unwrap_or("");
-            gridcraft_engine::core::progress::step_in("round trip: reading", 0, 2);
-            // WHIQ: neither package is held in memory: the workbook is read from its file, saved
-            // into a scratch file, and binary parts compare by their zip CRC.
-            let (wb, _) = match gridcraft_engine::io::open_xlsx_file(path).map_err(|e| format!("{path}: {e}"))? {
-                Some(x) => x,
-                None => {
-                    let bytes = gridcraft_engine::io::read_file(path).map_err(|e| e.to_string())?;
-                    gridcraft_engine::io::open_bytes(path, &bytes).map_err(|e| format!("{path}: {e}"))?
-                }
-            };
-            gridcraft_engine::core::progress::step_in("round trip: saving and comparing", 1, 2);
-            let kind = gridcraft_engine::xlsx::XlsxKind::from_path(path);
-            static SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let scratch = std::env::temp_dir().join(format!(
-                "gridcraft-roundtrip-{}-{}.xlsx",
-                std::process::id(),
-                SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            let r = (|| -> Result<Value, String> {
-                {
-                    let f = std::fs::File::create(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-                    let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
-                    gridcraft_engine::xlsx::write_xlsx_into(&wb, kind, &mut w).map_err(|e| format!("{path}: {e}"))?;
-                    std::io::Write::flush(&mut w).map_err(|e| e.to_string())?;
-                }
-                let before = gridcraft_engine::io::open_for_read(path).map_err(|e| e.to_string())?;
-                let after = std::fs::File::open(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-                crate::roundtrip::compare_readers(std::io::BufReader::new(before), std::io::BufReader::new(after)).map_err(|e| format!("{path}: {e}"))
-            })();
-            let _ = std::fs::remove_file(&scratch);
-            let mut v = r?;
-            v["path"] = json!(path);
-            if v["lossless"] != true {
-                v["next_step"] =
-                    json!("the parts listed under problems would change on save: tell the owner before editing, or keep the original file");
-            }
-            Ok(v)
-        }
         // WHIQ (2026-11-01): these commands answer null — the tool says what it did and where, so an agent need not read back.
         // (a sheet prefix in rows / cols names the sheet, as `sheet` does: item 26, it was dropped and the active sheet changed)
-        "insert_rows" => {
-            let a = &span_sheet(a, "rows")?;
-            with_sheet(b, a, |b| exec(b, "home.insertRows", json!({"rows": span(a, "rows")})))
-                .and_then(|v| confirmed(b, a, v, json!({"inserted_rows": span(a, "rows")})))
-        }
-        "insert_columns" => {
-            let a = &span_sheet(a, "cols")?;
-            with_sheet(b, a, |b| exec(b, "home.insertColumns", json!({"cols": span(a, "cols")})))
-                .and_then(|v| confirmed(b, a, v, json!({"inserted_columns": span(a, "cols")})))
-        }
-        "delete_rows" => {
-            let a = &span_sheet(a, "rows")?;
-            with_sheet(b, a, |b| exec(b, "home.deleteRows", json!({"rows": span(a, "rows")})))
-                .and_then(|v| confirmed(b, a, v, json!({"deleted_rows": span(a, "rows")})))
-        }
-        "delete_columns" => {
-            let a = &span_sheet(a, "cols")?;
-            with_sheet(b, a, |b| exec(b, "home.deleteColumns", json!({"cols": span(a, "cols")})))
-                .and_then(|v| confirmed(b, a, v, json!({"deleted_columns": span(a, "cols")})))
-        }
-        "rename_sheet" => exec(b, "sheet.rename", pick(a, &["sheet", "name"]))
-            .map(|v| if v.is_null() { json!({"ok": true, "renamed": {"from": a.get("sheet").cloned().unwrap_or(Value::Null), "to": a.get("name").cloned().unwrap_or(Value::Null)}}) } else { v }),
         // WHIQ: no position given → after the LAST sheet, as the tool says (the engine's own default is Excel's "+":
         // after the active sheet, which put an agent's second new sheet at position 1).
-        "add_sheet" => {
-            let mut args = pick(a, &["name", "before"]);
-            if args.get("before").is_none_or(Value::is_null)
-                && let Some(o) = args.as_object_mut()
-            {
-                o.insert("before".into(), json!(u32::MAX));
-            }
-            exec(b, "home.insertSheet", args)
-        }
-        "conditional_format" => exec(b, "home.conditionalFormat", pick(a, &["range", "rule"])),
-        "data_validation" => exec(
-            b,
-            "data.validation",
-            pick(
-                a,
-                &[
-                    "range",
-                    "type",
-                    "operator",
-                    "formula1",
-                    "formula2",
-                    "inputTitle",
-                    "inputMessage",
-                    "errorTitle",
-                    "errorMessage",
-                    "errorStyle",
-                    "clear",
-                ],
-            ),
-        ),
         other => Err(format!("unknown tool `{other}`")),
+    }
+}
+
+/// What a save would drop from the .xlsx / .xlsm at `path`: the file read, saved into a scratch file and compared part by part
+/// (neither package held in memory; binary parts compare by their zip CRC).
+pub(crate) fn roundtrip_value(path: &str) -> Result<Value, String> {
+    gridcraft_engine::core::progress::step_in("round trip: reading", 0, 2);
+    // WHIQ: neither package is held in memory: the workbook is read from its file, saved
+    // into a scratch file, and binary parts compare by their zip CRC.
+    let (wb, _) = match gridcraft_engine::io::open_xlsx_file(path).map_err(|e| format!("{path}: {e}"))? {
+        Some(x) => x,
+        None => {
+            let bytes = gridcraft_engine::io::read_file(path).map_err(|e| e.to_string())?;
+            gridcraft_engine::io::open_bytes(path, &bytes).map_err(|e| format!("{path}: {e}"))?
+        }
+    };
+    gridcraft_engine::core::progress::step_in("round trip: saving and comparing", 1, 2);
+    let kind = gridcraft_engine::xlsx::XlsxKind::from_path(path);
+    static SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let scratch = std::env::temp_dir().join(format!(
+        "gridcraft-roundtrip-{}-{}.xlsx",
+        std::process::id(),
+        SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let r = (|| -> Result<Value, String> {
+        {
+            let f = std::fs::File::create(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+            let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
+            gridcraft_engine::xlsx::write_xlsx_into(&wb, kind, &mut w).map_err(|e| format!("{path}: {e}"))?;
+            std::io::Write::flush(&mut w).map_err(|e| e.to_string())?;
+        }
+        let before = gridcraft_engine::io::open_for_read(path).map_err(|e| e.to_string())?;
+        let after = std::fs::File::open(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        crate::roundtrip::compare_readers(std::io::BufReader::new(before), std::io::BufReader::new(after)).map_err(|e| format!("{path}: {e}"))
+    })();
+    let _ = std::fs::remove_file(&scratch);
+    let mut v = r?;
+    v["path"] = json!(path);
+    if v["lossless"] != true {
+        v["next_step"] = json!("the parts listed under problems would change on save: tell the owner before editing, or keep the original file");
+    }
+    Ok(v)
+}
+
+/// (item 29.8, owner 2026-11-30, D2 A) the open of an .xlsx or .xlsm says what a save would drop (`would_drop`), so the agent knows
+/// before it edits a customer's workbook; nothing is said when nothing would be. A check that cannot be made says so.
+fn save_check(v: &mut Value, a: &Args) {
+    let Some(path) = a.get("path").and_then(Value::as_str) else { return };
+    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "xlsx" | "xlsm") || !v.is_object() {
+        return;
+    }
+    // a file that is not a package (text named .xlsx, read as delimited text: the answer's warnings say so) has no parts to keep
+    let mut magic = [0u8; 4];
+    let read = gridcraft_engine::io::open_for_read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic).map_err(|e| e.to_string()));
+    if read.is_err() || &magic != b"PK\x03\x04" {
+        return;
+    }
+    match roundtrip_value(path) {
+        Ok(r) if r["lossless"] == true => {}
+        Ok(r) => {
+            v["would_drop"] = r["problems"].clone();
+            v["next_step"] = json!("a save would drop what would_drop lists: tell the user before editing, or keep the original file");
+        }
+        Err(e) => v["save_check"] = json!(format!("what a save would drop could not be checked: {e}")),
     }
 }
 
 /// WHIQ (item 26, fault B50): the arguments with `sheet` set from a sheet prefix of `key` ("Data!5:7"); a prefix and a `sheet`
 /// that name two sheets are refused.
-fn span_sheet(a: &Args, key: &str) -> Result<Args, String> {
+pub(crate) fn span_sheet(a: &Args, key: &str) -> Result<Args, String> {
     let Some((Some(prefix), _)) = a.get(key).and_then(Value::as_str).map(|r| split_sheet(r.trim())) else { return Ok(a.clone()) };
     match a.get("sheet").and_then(Value::as_str) {
         Some(s) if !s.eq_ignore_ascii_case(&prefix) => Err(format!("`{key}` names the sheet \"{prefix}\" and `sheet` names \"{s}\": give one sheet")),
@@ -969,7 +733,7 @@ fn span_sheet(a: &Args, key: &str) -> Result<Args, String> {
 }
 
 /// `"7"` → `"7:7"`, `"C"` → `"C:C"`, `"5-7"` → `"5:7"`; a sheet prefix is taken off (span_sheet made it the `sheet`).
-fn span(a: &Args, key: &str) -> String {
+pub(crate) fn span(a: &Args, key: &str) -> String {
     let raw = match a.get(key) {
         Some(Value::String(t)) => t.clone(),
         Some(other) => other.to_string(),
@@ -989,7 +753,7 @@ fn active_sheet_name(b: &mut dyn Backend) -> Option<String> {
 }
 
 /// A structural command's null answer made a confirmation: what it did and on which sheet (WHIQ, 2026-11-01).
-fn confirmed(b: &mut dyn Backend, a: &Args, v: Value, what: Value) -> Result<Value, String> {
+pub(crate) fn confirmed(b: &mut dyn Backend, a: &Args, v: Value, what: Value) -> Result<Value, String> {
     if !v.is_null() {
         return Ok(v);
     }
@@ -1002,7 +766,7 @@ fn confirmed(b: &mut dyn Backend, a: &Args, v: Value, what: Value) -> Result<Val
 
 /// The sheet an operation names (its `sheet`, or a `Sheet!A1` range / cell), if any.
 fn named_sheet(op: &Value) -> Option<String> {
-    let o = op.get("args").or_else(|| op.get("arguments")).unwrap_or(op);
+    let o = op.get("params").or_else(|| op.get("args")).or_else(|| op.get("arguments")).unwrap_or(op);
     if let Some(s) = o.get("sheet").and_then(Value::as_str) {
         return Some(s.to_string());
     }
@@ -1012,7 +776,7 @@ fn named_sheet(op: &Value) -> Option<String> {
         .and_then(|r| r.rsplit_once('!').map(|(sh, _)| sh.trim_matches('\'').to_string()))
 }
 
-fn with_sheet(b: &mut dyn Backend, a: &Args, f: impl FnOnce(&mut dyn Backend) -> Result<Value, String>) -> Result<Value, String> {
+pub(crate) fn with_sheet(b: &mut dyn Backend, a: &Args, f: impl FnOnce(&mut dyn Backend) -> Result<Value, String>) -> Result<Value, String> {
     let Some(sheet) = a.get("sheet").and_then(Value::as_str) else { return f(b) };
     let before = b.call("document.inspect", json!({}))?["activeSheet"].as_u64();
     exec(b, "sheet.activate", json!({"sheet": sheet}))?;
@@ -1119,10 +883,7 @@ fn export_pdf(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
     if let Some(data) = v.get("base64").and_then(Value::as_str)
         && data.len() > crate::answer_cap::MAX_ANSWER_CHARS - 4096
     {
-        return Err(format!(
-            "the PDF is too large to return inline ({} bytes of base64): pass `path` to save it in the write root",
-            data.len()
-        ));
+        return Err(format!("the PDF is too large to return inline ({} bytes of base64): pass `path` to save it in the write root", data.len()));
     }
     Ok(v)
 }
@@ -1134,7 +895,7 @@ pub const DESKTOP_ONLY: [&str; 1] = ["screenshot"];
 /// server), the desktop-only tools are not listed — hidden, not removed: their code stays, and a call to one still
 /// answers that it needs the desktop app.
 pub fn listed_tools(has_ui: bool) -> Vec<Value> {
-    all_definitions().into_iter().filter(|t| has_ui || !DESKTOP_ONLY.iter().any(|n| t["name"].as_str() == Some(*n))).collect()
+    crate::agent::public_definitions(has_ui)
 }
 
 /// Upstream's and the WHIQ tools with the test hooks when enabled.
@@ -1165,19 +926,15 @@ pub fn with_globals(mut tools: Vec<Value>) -> Vec<Value> {
         }
         let read_only = t["annotations"]["readOnlyHint"].as_bool() == Some(true);
         let Some(props) = t["inputSchema"]["properties"].as_object_mut() else { continue };
-        props.insert(
-            "caller".into(),
-            string("Who this call is for (a person or agent name); tracked changes, comments and the file's last-modified-by carry it. Default: --author"),
-        );
+        props.insert("caller".into(), string("Who this call is for: the author of comments and of the file's last-modified-by (default --author)"));
         if !CONTROL_TOOLS.contains(&name.as_str()) {
-            props
-                .insert("async".into(), boolean("Run as a job: answer at once with a job_id and poll job_status (default: automatic for long work)"));
+            props.insert("async".into(), boolean("Answer at once with a job_id (default: long work becomes a job by itself)"));
             // WHIQ (item 26): a read-only tool pages a long answer by size (continue_from; calling it again changes nothing). Any other
             // tool's long answer is cut by structure and saved whole to a file (answer_cap): it takes no continue_from, as calling it
             // again would repeat its changes.
             // (read_range pages by range: its answer names the next range to read)
             if read_only && name != "read_range" {
-                props.entry("continue_from").or_insert(int("Where to resume an answer cut by size (its continue_from)"));
+                props.entry("continue_from").or_insert(int("Resume an answer cut by size"));
             }
             if name == "export_markdown" {
                 props.insert(
@@ -1187,18 +944,10 @@ pub fn with_globals(mut tools: Vec<Value>) -> Vec<Value> {
             }
         }
         if !CONTROL_TOOLS.contains(&name.as_str()) && !OPENS_DOCUMENT.contains(&name.as_str()) && !NEEDS_NO_DOCUMENT.contains(&name.as_str()) {
-            props.insert(
-                "document".into(),
-                string(
-                    "The workbook to act on: the `document` handle open_workbook / new_workbook / build_workbook returned (default: the active one)",
-                ),
-            );
+            props.insert("document".into(), string("The workbook's handle (default: the active one)"));
         }
         if WRITES_FILES.contains(&name.as_str()) {
-            props.insert(
-                "overwrite".into(),
-                boolean("Replace an existing file at the destination. Default false: the existing file is renamed OLD_<name> first and the result says so"),
-            );
+            props.insert("overwrite".into(), boolean("Replace an existing file (default: it is kept as OLD_<name>)"));
         }
         if matches!(name.as_str(), "list_commands" | "list_functions") {
             props.insert("offset".into(), int("Skip this many items (continue_from of a trimmed result)"));
@@ -1225,16 +974,23 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
     // (item 26, A32: the first call that works on the blank workbook the server starts with says so)
     // (checked once, on the workbook itself: a session started on a file — --in, --sample, the app's workbook with --connect — is
     // not on the blank one; item 26 blind review)
-    if !st.opened && !st.blank_said && !NEEDS_NO_DOCUMENT.contains(&name) && !CONTROL_TOOLS.contains(&name) && args.get("document").is_none() {
+    // (item 29.8) a command that reads no workbook (the function list, a removed tool once) is not "on the blank workbook" either
+    let reads_no_document =
+        name == "execute_command" && args.get("command").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("formulas.functions"));
+    if !st.opened
+        && !st.blank_said
+        && !NEEDS_NO_DOCUMENT.contains(&name)
+        && !CONTROL_TOOLS.contains(&name)
+        && !reads_no_document
+        && args.get("document").is_none()
+    {
         st.blank_said = true;
         let blank = b.call("document.inspect", json!({})).is_ok_and(|i| {
-            i["path"].is_null()
-                && i["dirty"] != true
-                && i["sheets"].as_array().is_some_and(|s| s.len() == 1 && s[0]["usedRange"].is_null())
+            i["path"].is_null() && i["dirty"] != true && i["sheets"].as_array().is_some_and(|s| s.len() == 1 && s[0]["usedRange"].is_null())
         });
         if blank {
             warnings.push(
-            "no workbook was opened or created in this session: this call worked on the blank workbook the server starts with (Book1); open_workbook or new_workbook first, or save_workbook with a path to keep this one".into(),
+            "no workbook was opened or created in this session: this call worked on the blank workbook the server starts with (Book1); open or new first, or save with a path to keep this one".into(),
             );
         }
     }
@@ -1310,7 +1066,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
                         &ToolError::new(
                             "not_found",
                             format!("no open workbook has the handle `{h}` (closed, evicted or never opened)"),
-                            "use a handle from server_status `documents`, or open the file again with open_workbook",
+                            "use a handle from server_status `documents`, or open the file again with open",
                         )
                         .with("closest", json!(near))
                         .with("open_documents", json!(open)),
@@ -1324,11 +1080,10 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
         || raw.get("overwrite").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true")));
     let previous_user = caller.as_deref().and_then(|c| b.set_user(c));
     // Saves carry who saved; exports and renders change nothing in the workbook.
-    let stamp = caller.as_deref().filter(|_| {
-        name == "save_workbook"
-            || (name == "execute_command" && matches!(a.get("command").and_then(Value::as_str), Some("file.save" | "file.saveAs")))
-    });
+    let stamp = caller.as_deref().filter(|_| name == "save_workbook");
     let _ = gridcraft_engine::io::save_policy::take_reports();
+    // (item 29.8) what the call does to the open workbooks, from their state before and after it
+    let docs_before = b.doc_states();
     let r = gridcraft_engine::io::save_policy::allow_overwrite(overwrite, || {
         whole(b, name, "call", |b| {
             if let Some(c) = stamp {
@@ -1349,6 +1104,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
         let _ = b.select_document(&prev);
     }
     let reports = gridcraft_engine::io::save_policy::take_reports();
+    let docs_touched = crate::agent::touched(&docs_before, &b.doc_states());
     match r {
         Ok(v) => {
             if matches!(name, "open_workbook" | "new_workbook" | "build_workbook") {
@@ -1358,6 +1114,12 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
             let mut v = v;
             if let (Some(h), Some(o)) = (&handle, v.as_object_mut()) {
                 o.insert("document".into(), json!(h));
+            }
+            if let Some(t) = docs_touched {
+                if !v.is_object() {
+                    v = json!({"result": v});
+                }
+                v["documents_touched"] = t;
             }
             let read_only = def["annotations"]["readOnlyHint"].as_bool() == Some(true);
             let from = raw
@@ -1484,7 +1246,6 @@ fn invalid_argument(def: &Value, msg: &str) -> ToolError {
 fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warnings: &mut Vec<String>) -> Result<Value, ToolError> {
     match name {
         "server_status" => Ok(status_value(b.snapshot().as_ref(), b.roots(), &st.settings, json!({"jobs": []}))),
-        "list_jobs" => Ok(json!({"jobs": []})),
         "evict" => Ok(json!({"evicted": [], "note": "eviction exists under `gridcraft-cli mcp`"})),
         "job_status" if a.get("job_id").is_none() => Ok(json!({"jobs": []})),
         "job_status" => Err(ToolError::new(
@@ -1509,100 +1270,26 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
         "export_range" => export_range(b, a),
         "render_preview" => render_preview(b, st, a),
         "export_markdown" => export_markdown(b, st, a),
-        "batch" => batch(b, st, a, warnings),
-        "find" => find(b, a),
-        "list_comments" => b.call("review.listComments", pick(a, &["sheet"])).map_err(|e| classify(b, name, a, &e)),
-        "find_replace" => find_replace(b, a),
-        "add_comment" | "delete_comment" => {
-            let cell = a.get("cell").and_then(Value::as_str).unwrap_or("").to_string();
-            let (sheet, at) = split_sheet(&cell);
-            let mut sa = a.clone();
-            if let Some(sh) = sheet {
-                sa.insert("sheet".into(), json!(sh));
-            }
-            let at = at.to_string();
-            let (id, mut p) = match (name, a.get("note").and_then(Value::as_bool).unwrap_or(false)) {
-                ("delete_comment", _) => ("review.deleteComment", json!({})),
-                (_, true) => ("review.newNote", pick(a, &["text"])),
-                _ => ("review.newComment", pick(a, &["text"])),
-            };
-            p["cell"] = json!(at);
-            with_sheet(b, &sa, |b| exec(b, id, p)).map_err(|e| classify(b, name, a, &e))
-        }
-        "define_name" => {
-            let mut p = pick(a, &["name", "scope", "comment"]);
-            if let Some(r) = a.get("refers_to") {
-                p["refersTo"] = r.clone();
-            }
-            if let Some(o) = a.get("old_name") {
-                p["oldName"] = o.clone();
-                if let Some(sc) = a.get("scope") {
-                    p["oldScope"] = sc.clone();
-                }
-            }
-            exec(b, "formulas.defineName", p).map_err(|e| classify(b, name, a, &e))
-        }
-        "delete_name" => exec(b, "formulas.deleteName", pick(a, &["name", "scope"])).map_err(|e| classify(b, name, a, &e)),
+        "batch" => batch(b, a, warnings),
         // WHIQ (item 26, B52): a delete names what it deletes (with none it deleted the active sheet, or the sheet's last chart); a
         // sheet named by text is the sheet of that name ("2" was the third sheet unless one was named "2"), by a number its index
-        "delete_sheet" => {
-            let p = match a.get("sheet") {
-                Some(v) if !v.is_null() => json!({"sheet": v}),
-                _ => {
-                    return Err(ToolError::new(
-                        "invalid_argument",
-                        "delete_sheet: say which sheet to delete with `sheet` (its name, or its index from 0)",
-                        format!("inspect_workbook lists the sheets: {}", sheet_names(b).join(", ")),
-                    ));
-                }
-            };
-            exec(b, "home.deleteSheet", p).map_err(|e| classify(b, name, a, &e))
-        }
-        "delete_chart" => {
-            if a.get("chart").is_none_or(Value::is_null) {
-                return Err(ToolError::new(
-                    "invalid_argument",
-                    "delete_chart: say which chart to delete with `chart` (its id)",
-                    "inspect_workbook lists each sheet's charts and their ids",
-                ));
-            }
-            with_sheet(b, a, |b| exec(b, "chart.delete", pick(a, &["chart"]))).map_err(|e| classify(b, name, a, &e))
-        }
-        "delete_table" => {
-            let table = a.get("table").and_then(Value::as_str).unwrap_or("").to_string();
-            let info = b.call("document.inspect", json!({})).map_err(|e| classify(b, name, a, &e))?;
-            let found = info["sheets"].as_array().into_iter().flatten().find_map(|sh| {
-                sh["tables"].as_array().into_iter().flatten().find(|t| t["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&table))).map(|t| {
-                    (
-                        sh["name"].as_str().unwrap_or("").to_string(),
-                        t["name"].as_str().unwrap_or("").to_string(),
-                        t["range"].as_str().unwrap_or("").to_string(),
-                    )
-                })
-            });
-            let Some((sheet, tname, range)) = found else {
-                return Err(ToolError::new("not_found", format!("there is no table `{table}`"), "inspect_workbook lists each sheet's tables"));
-            };
-            let mut v = exec(b, "table.convertToRange", json!({"table": tname})).map_err(|e| classify(b, name, a, &e))?;
-            if a.get("clear").and_then(Value::as_bool) == Some(true) && !range.is_empty() {
-                exec(b, "edit.clearAll", json!({"range": format!("{}!{range}", quote_sheet(&sheet))})).map_err(|e| classify(b, name, a, &e))?;
-            }
-            if !v.is_object() {
-                v = json!({});
-            }
-            v["deleted"] = json!(tname);
-            v["range"] = json!(format!("{}!{range}", quote_sheet(&sheet)));
-            Ok(v)
-        }
         "list_commands" => {
-            let v = b.call("engine.commands", pick(a, &["search"])).map_err(|e| classify(b, name, a, &e))?;
-            Ok(paged(v, a))
-        }
-        "list_functions" => {
-            let v = exec(b, "formulas.functions", pick(a, &["search", "category"])).map_err(|e| classify(b, name, a, &e))?;
+            let mut v = b.call("engine.commands", pick(a, &["search"])).map_err(|e| classify(b, name, a, &e))?;
+            // (item 29.8) the MCP's own command: several formats of a range in one step
+            let q = a.get("search").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let entry = crate::agent::format_range_entry();
+            let hit = q.is_empty() || ["format.range", "format cells", "format", "range"].iter().any(|k| k.contains(q.as_str()) || q.contains(k));
+            if hit && let Some(l) = v.as_array_mut() {
+                l.insert(0, entry);
+            }
             Ok(paged(v, a))
         }
         "execute_command" => execute_command(b, a, warnings),
+        "open_workbook" => {
+            let mut v = crate::tools::dispatch(b, name, a).map_err(|e| classify(b, name, a, &e))?;
+            save_check(&mut v, a);
+            Ok(v)
+        }
         _ => crate::tools::dispatch(b, name, a).map_err(|e| classify(b, name, a, &e)),
     }
 }
@@ -1748,182 +1435,152 @@ fn export_markdown(b: &mut dyn Backend, st: &CallState, a: &Args) -> Result<Valu
     Ok(v)
 }
 
-/// find: every match of `what` as {sheet, cell, value}; none is an empty list.
-fn find(b: &mut dyn Backend, a: &Args) -> Result<Value, ToolError> {
-    let mut p = json!({
-        "what": a.get("what").map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default(),
-        "all": true,
-        "lookIn": a.get("look_in").and_then(Value::as_str).unwrap_or("values"),
-        "matchCase": a.get("match_case").and_then(Value::as_bool).unwrap_or(false),
-        "wholeCell": a.get("whole_cell").and_then(Value::as_bool).unwrap_or(false),
-        "byColumns": a.get("by_columns").and_then(Value::as_bool).unwrap_or(false),
+/// delete_table / the command table.convertToRange: the table by its name in any case (Excel's Convert to Range); `clear: true` also
+/// clears its cells.
+pub(crate) fn delete_table(b: &mut dyn Backend, a: &Args) -> Result<Value, ToolError> {
+    let name = "execute";
+    let table = a.get("table").and_then(Value::as_str).unwrap_or("").to_string();
+    let info = b.call("document.inspect", json!({})).map_err(|e| classify(b, name, a, &e))?;
+    let found = info["sheets"].as_array().into_iter().flatten().find_map(|sh| {
+        sh["tables"].as_array().into_iter().flatten().find(|t| t["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&table))).map(|t| {
+            (
+                sh["name"].as_str().unwrap_or("").to_string(),
+                t["name"].as_str().unwrap_or("").to_string(),
+                t["range"].as_str().unwrap_or("").to_string(),
+            )
+        })
     });
-    let one_sheet = a.get("sheet").and_then(Value::as_str).is_some();
-    p["within"] = json!(if one_sheet { "sheet" } else { "workbook" });
-    match with_sheet(b, a, |b| exec(b, "edit.find", p)) {
-        Ok(mut v) => {
-            v["next_step"] = json!("get_cell or read_range on a match for more; find_replace to change them");
-            Ok(v)
+    let Some((sheet, tname, range)) = found else {
+        return Err(ToolError::new("not_found", format!("there is no table `{table}`"), "inspect lists each sheet's tables"));
+    };
+    let mut v = exec(b, "table.convertToRange", json!({"table": tname})).map_err(|e| classify(b, name, a, &e))?;
+    if a.get("clear").and_then(Value::as_bool) == Some(true) && !range.is_empty() {
+        exec(b, "edit.clearAll", json!({"range": format!("{}!{range}", quote_sheet(&sheet))})).map_err(|e| classify(b, name, a, &e))?;
+    }
+    if !v.is_object() {
+        v = json!({});
+    }
+    v["deleted"] = json!(tname);
+    v["range"] = json!(format!("{}!{range}", quote_sheet(&sheet)));
+    Ok(v)
+}
+
+/// The parameters of edit.find and edit.replace as the tools `find` and `find_replace` took them (item 29.8): every match unless
+/// `all: false`; the whole workbook unless `sheet` names one sheet (or `within` says) — Excel's dialog starts on the sheet, the tools
+/// searched the workbook, and the agents' skills rely on that. `sheet` itself is not the engine's (the sheet is made active). (A find
+/// also looks at the values as shown unless `lookIn` says.)
+fn search_scope(a: &Args) -> Value {
+    let mut p = a.clone();
+    p.remove("sheet");
+    // a number or true / false to find (or to put in) is its text, as the tools took it ("42")
+    for k in ["what", "with"] {
+        if let Some(v) = p.get_mut(k).filter(|v| v.is_number() || v.is_boolean()) {
+            *v = json!(v.to_string());
         }
+    }
+    p.entry("all").or_insert(json!(true));
+    if !p.contains_key("within") {
+        p.insert("within".into(), json!(if a.get("sheet").is_some_and(|s| !s.is_null()) { "sheet" } else { "workbook" }));
+    }
+    Value::Object(p)
+}
+
+/// The command edit.find (item 29.8, was the tool `find`): every match at once ({sheet, cell, value}) unless `all: false`; no match is
+/// an empty list, not an error.
+pub(crate) fn find_command(
+    b: &mut dyn Backend,
+    a: &Args,
+    run: &dyn Fn(&mut dyn Backend, &str, Value) -> Result<Value, String>,
+) -> Result<Value, ToolError> {
+    let mut p = search_scope(a);
+    // the values as shown ("80.00"), as the tool searched (Excel's dialog starts on formulas: `lookIn: "formulas"` asks for that)
+    if p.get("lookIn").is_none() {
+        p["lookIn"] = json!("values");
+    }
+    match with_sheet(b, a, |b| run(b, "edit.find", p.clone())) {
+        Ok(v) => Ok(v),
         Err(e) if e.contains("couldn't find") => Ok(json!({"count": 0, "results": [], "note": "no cell matches"})),
-        Err(e) => Err(classify(b, "find", a, &e)),
+        Err(e) => Err(classify(b, "execute", a, &e)),
     }
 }
 
-/// find_replace: Replace All (the cells changed are found first, so the answer names them).
-fn find_replace(b: &mut dyn Backend, a: &Args) -> Result<Value, ToolError> {
-    let what = a.get("what").map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-    let with = a.get("with").map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-    let case = a.get("match_case").and_then(Value::as_bool).unwrap_or(false);
-    let whole = a.get("whole_cell").and_then(Value::as_bool).unwrap_or(false);
-    let within = if a.get("sheet").and_then(Value::as_str).is_some() { "sheet" } else { "workbook" };
-    let probe = json!({"what": what, "all": true, "lookIn": "formulas", "matchCase": case, "wholeCell": whole, "within": within});
-    let cells = match with_sheet(b, a, |b| exec(b, "edit.find", probe)) {
+/// The command edit.replace (item 29.8, was the tool `find_replace`): Replace All by default, naming the cells it changed (found
+/// first); no match replaces nothing, not an error.
+pub(crate) fn replace_command(
+    b: &mut dyn Backend,
+    a: &Args,
+    run: &dyn Fn(&mut dyn Backend, &str, Value) -> Result<Value, String>,
+) -> Result<Value, ToolError> {
+    let p = search_scope(a);
+    let mut probe = json!({"what": p["what"], "all": true, "lookIn": "formulas"});
+    for k in ["matchCase", "wholeCell", "within"] {
+        if let Some(v) = p.get(k) {
+            probe[k] = v.clone();
+        }
+    }
+    let cells: Vec<Value> = match with_sheet(b, a, |b| exec(b, "edit.find", probe.clone())) {
         Ok(v) => v["results"].as_array().cloned().unwrap_or_default().into_iter().map(|r| json!({"sheet": r["sheet"], "cell": r["cell"]})).collect(),
         Err(e) if e.contains("couldn't find") => vec![],
-        Err(e) => return Err(classify(b, "find_replace", a, &e)),
+        Err(e) => return Err(classify(b, "execute", a, &e)),
     };
     if cells.is_empty() {
         return Ok(json!({"replaced": 0, "cells": [], "note": "no cell contains it"}));
     }
-    let p = json!({"what": what, "with": with, "matchCase": case, "wholeCell": whole, "all": true, "within": within});
-    let mut v = with_sheet(b, a, |b| exec(b, "edit.replace", p)).map_err(|e| classify(b, "find_replace", a, &e))?;
+    let mut v = with_sheet(b, a, |b| run(b, "edit.replace", p.clone())).map_err(|e| classify(b, "execute", a, &e))?;
+    if !v.is_object() {
+        v = json!({"result": v});
+    }
     v["cells"] = json!(cells);
     Ok(v)
 }
 
-/// Tools a batch does not run (they open, close or watch documents, or are batches). The test
-/// hook `debug_panic` does run in one: the contract tests panic half way through a batch.
-const NOT_IN_BATCH: &[&str] = &[
-    "batch",
-    "cancel",
-    "evict",
-    "server_status",
-    "job_status",
-    "list_jobs",
-    "open_workbook",
-    "new_workbook",
-    "build_workbook",
-    "close_workbook",
-    "undo",
-    "redo",
-    "debug_sleep",
-];
-
-/// One operation of a batch: its label and its answer.
-fn batch_op(
-    b: &mut dyn Backend,
-    st: &mut CallState,
-    defs: &[Value],
-    op: &Value,
-    warnings: &mut Vec<String>,
-) -> Result<(String, Value), (String, ToolError)> {
-    let Some(o) = op.as_object() else {
-        return Err((
-            "?".into(),
-            ToolError::new("invalid_argument", "each operation is an object", "e.g. {\"op\": \"write\", \"range\": \"A1\", \"values\": [[1]]}"),
-        ));
+/// One operation of a batch: its label and its answer. (Item 29.8: an operation is a command, `{command, params}`, run as `execute`
+/// runs it — the commands a removed tool was carry that tool's rule; the short ops and tool calls a batch also took named the same
+/// actions a second and third time.)
+fn batch_op(b: &mut dyn Backend, op: &Value, warnings: &mut Vec<String>) -> Result<(String, Value), (String, ToolError)> {
+    let shape = || {
+        ToolError::new(
+            "invalid_argument",
+            "each operation is a command: {\"command\": id, \"params\": {…}}",
+            "e.g. {\"command\": \"range.setValues\", \"params\": {\"range\": \"A1\", \"values\": [[1, 2]]}}; list_commands finds the ids",
+        )
     };
-    if let Some(cmd) = o.get("command").and_then(Value::as_str).filter(|_| !o.contains_key("tool") && !o.contains_key("op")) {
-        let mut a = Map::new();
-        a.insert("command".into(), json!(cmd));
-        a.insert("params".into(), o.get("params").cloned().filter(|p| !p.is_null()).unwrap_or(json!({})));
-        return execute_command(b, &a, warnings).map(|v| (cmd.to_string(), v)).map_err(|e| (cmd.to_string(), e));
+    let Some(o) = op.as_object() else { return Err(("?".into(), shape())) };
+    let Some(cmd) = o.get("command").and_then(Value::as_str) else { return Err(("?".into(), shape())) };
+    // the contract tests' panic inside a batch (test hooks only)
+    if cmd == "debug.panic" && test_hooks_from_env() {
+        return provoked_panic().map(|v| (cmd.to_string(), v)).map_err(|e| (cmd.to_string(), e));
     }
-    // The key that names the operation (`type` only when neither `tool` nor `op` is there: it is
-    // also an argument of charts and validations).
-    let name_key = ["tool", "op", "type"].into_iter().find(|k| o.get(*k).is_some_and(Value::is_string)).unwrap_or("tool");
-    let raw_name = o.get(name_key).and_then(Value::as_str).unwrap_or("").to_string();
-    let mut args: Map<String, Value> = match o.get("args").or_else(|| o.get("arguments")) {
-        Some(Value::Object(m)) => m.clone(),
-        _ => o
-            .iter()
-            .filter(|(k, _)| k.as_str() != name_key && !matches!(k.as_str(), "args" | "arguments"))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-    };
-    if let Some(d) = args.remove("document")
-        && !d.is_null()
-        && d.as_str().map(str::to_string) != b.active_document()
-    {
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "command" | "params")) {
         return Err((
-            raw_name.clone(),
+            cmd.to_string(),
             ToolError::new(
                 "invalid_argument",
-                format!("`{raw_name}`: a batch acts on one workbook, and this operation names another with `document`"),
-                "give the batch's `document` for the whole batch, or run this operation in its own call",
+                format!("`{k}` is not part of an operation (only command and params)"),
+                "put the command's arguments in `params`",
             ),
         ));
     }
-    let sq = contract::squash(&raw_name);
-    // Merges are commands, not tools.
-    if matches!(sq.as_str(), "merge" | "mergecells" | "mergecenter" | "mergeacross" | "unmerge" | "unmergecells") {
-        let center = args.get("center").and_then(Value::as_bool).unwrap_or(sq == "mergecenter");
-        let id = match sq.as_str() {
-            "unmerge" | "unmergecells" => "home.unmergeCells",
-            "mergeacross" => "home.mergeAcross",
-            _ if center => "home.mergeCenter",
-            _ => "home.mergeCells",
-        };
-        let p = pick(&args, &["range"]);
-        return exec(b, id, p).map(|v| (raw_name.clone(), v)).map_err(|e| (raw_name.clone(), classify(b, "batch", &args, &e)));
-    }
-    let alias = match sq.as_str() {
-        "write" | "values" | "setvalues" => Some("write_range"),
-        "set" | "cell" => Some("set_cell"),
-        "format" | "style" => Some("format_range"),
-        "chart" => Some("insert_chart"),
-        "cf" | "conditional" | "conditionalformat" => Some("conditional_format"),
-        "validation" | "validate" => Some("data_validation"),
-        "table" => Some("create_table"),
-        "sort" => Some("sort_range"),
-        "recalc" => Some("recalculate"),
-        _ => None,
-    };
-    let known: Vec<String> = defs.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
-    let Some(name) = alias.map(str::to_string).or_else(|| contract::normalize_tool_name(&raw_name, &known)) else {
-        let near = contract::closest(&raw_name, known.iter().map(String::as_str), 3);
-        return Err((
-            raw_name.clone(),
-            ToolError::new(
-                "not_found",
-                format!("there is no tool or op `{raw_name}`"),
-                "use a tool name from tools/list, a short op (write, format, merge, chart…) or {command, params}",
-            )
-            .with("closest", json!(near)),
-        ));
-    };
-    if NOT_IN_BATCH.contains(&name.as_str()) {
-        return Err((
-            name.clone(),
-            ToolError::new("unsupported", format!("`{name}` cannot run inside a batch"), "call it on its own, before or after the batch"),
-        ));
-    }
-    let Some(def) = defs.iter().find(|d| d["name"] == name.as_str()) else {
-        return Err((name.clone(), ToolError::new("not_found", format!("there is no tool `{name}`"), "call tools/list")));
-    };
-    let (a, mut fixes) = contract::normalize_args(&def["inputSchema"], &args);
-    warnings.append(&mut fixes);
-    if let Err(e) = check_arguments(&name, &Value::Object(a.clone())) {
-        return Err((name.clone(), invalid_argument(def, &e)));
-    }
-    whole(b, &name, "operation", |b| dispatch(b, st, &name, &a, warnings)).map(|v| (name.clone(), v)).map_err(|e| (name.clone(), e))
+    let mut a = Map::new();
+    a.insert("command".into(), json!(cmd));
+    a.insert("params".into(), o.get("params").cloned().filter(|p| !p.is_null()).unwrap_or(json!({})));
+    // an operation that fails half way leaves nothing of itself (a format.range whose colour fails after its bold), as a call does
+    whole(b, "execute", "operation", |b| execute_command(b, &a, warnings)).map(|v| (cmd.to_string(), v)).map_err(|e| (cmd.to_string(), e))
 }
 
 /// batch: a list of operations in one call, one undo step, undone as a whole on a failure
 /// (unless keepGoing / transactional: false).
-fn batch(b: &mut dyn Backend, st: &mut CallState, a: &Args, warnings: &mut Vec<String>) -> Result<Value, ToolError> {
+fn batch(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Value, ToolError> {
     let ops = a.get("ops").or_else(|| a.get("commands")).and_then(Value::as_array).cloned().unwrap_or_default();
     if ops.is_empty() {
         return Err(ToolError::new(
             "invalid_argument",
             "batch needs `ops`: a list of operations",
-            "pass {\"ops\": [{\"op\": \"write\", \"range\": \"A1\", \"values\": [[1, 2]]}, {\"op\": \"format\", \"range\": \"A1:B1\", \"bold\": true}]}",
+            "pass {\"ops\": [{\"command\": \"range.setValues\", \"params\": {\"range\": \"A1\", \"values\": [[1, 2]]}}, {\"command\": \"format.range\", \"params\": {\"range\": \"A1:B1\", \"bold\": true}}]}",
         ));
     }
     let keep_going = a.get("keepGoing").or_else(|| a.get("keep_going")).and_then(Value::as_bool).unwrap_or(false);
     let transactional = a.get("transactional").and_then(Value::as_bool).unwrap_or(!keep_going);
-    let defs = all_definitions();
     let total = ops.len();
     let label = format!("Batch ({total} operations)");
     b.begin_batch();
@@ -1950,7 +1607,7 @@ fn batch(b: &mut dyn Backend, st: &mut CallState, a: &Args, warnings: &mut Vec<S
         // WHIQ (2026-11-01): an operation that names no sheet acts on the ACTIVE one — the result says which, and a
         // workbook of several sheets gets a warning (a hosted run overwrote another sheet's formula this way, silently).
         let implicit = if named_sheet(op).is_none() { active_sheet_name(b) } else { None };
-        match batch_op(b, st, &defs, op, warnings) {
+        match batch_op(b, op, warnings) {
             Ok((name, v)) => {
                 let mut r = json!({"index": i, "op": name, "ok": true, "result": v});
                 if let Some(sh) = implicit {
@@ -1995,7 +1652,7 @@ fn provoked_panic() -> Result<Value, ToolError> {
     panic!("debug_panic: provoked by the contract tests")
 }
 
-fn paged(v: Value, a: &Args) -> Value {
+pub(crate) fn paged(v: Value, a: &Args) -> Value {
     let offset = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let limit = a.get("limit").and_then(Value::as_u64).map(|l| l as usize);
     contract::page(v, offset, limit)
@@ -2011,6 +1668,13 @@ fn execute_command(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) ->
     };
     // (item 26, B54: a parameter of the wrong type, or one the command never reads, is refused and nothing is changed)
     let run = |b: &mut dyn Backend, id: &str, p: Value| b.call("engine.execute", json!({"command": id, "params": p, "unread_refused": true}));
+    // (item 29.8) opening, making, saving and closing are tools; a command a removed tool was runs that tool's rule
+    if let Some(e) = crate::agent::lifecycle_refusal(&cmd) {
+        return Err(e);
+    }
+    if let Some(r) = crate::agent::route(b, &cmd, &p, &run) {
+        return r;
+    }
     match run(b, &cmd, p.clone()) {
         Ok(v) => Ok(v),
         Err(e) if e.contains("unknown command") => {
@@ -2037,7 +1701,7 @@ fn command_ids(b: &mut dyn Backend) -> Vec<String> {
         .collect()
 }
 
-fn sheet_names(b: &mut dyn Backend) -> Vec<String> {
+pub(crate) fn sheet_names(b: &mut dyn Backend) -> Vec<String> {
     b.call("document.inspect", json!({}))
         .ok()
         .and_then(|v| v["sheets"].as_array().cloned())
@@ -2088,7 +1752,7 @@ fn export_range(b: &mut dyn Backend, a: &Args) -> Result<Value, ToolError> {
     };
     let Some(found) = found else {
         let names: Vec<&str> = sheets.iter().filter_map(|s| s["name"].as_str()).collect();
-        return Err(ToolError::new("not_found", format!("there is no sheet `{}`", sheet.unwrap_or_default()), "inspect_workbook lists the sheets")
+        return Err(ToolError::new("not_found", format!("there is no sheet `{}`", sheet.unwrap_or_default()), "inspect lists the sheets")
             .with("sheets", json!(names)));
     };
     let used = found["usedRange"].as_str().map(str::to_string);
@@ -2131,7 +1795,7 @@ fn read_range(b: &mut dyn Backend, st: &CallState, a: &Args) -> Result<Value, To
         return Err(ToolError::new(
             "not_found",
             format!("there is no sheet `{}`", wanted.unwrap_or_default()),
-            "use one of the sheets in `closest` (inspect_workbook lists them all)",
+            "use one of the sheets in `closest` (inspect lists them all)",
         )
         .with("closest", json!(contract::closest(&prefix.unwrap_or_default(), names.iter().copied(), 5)))
         .with("sheets", json!(names)));
@@ -2158,7 +1822,11 @@ fn read_range(b: &mut dyn Backend, st: &CallState, a: &Args) -> Result<Value, To
         let asked = r;
         r = match r.intersection(&u) {
             Some(x) => x,
-            None => return Ok(json!({"range": r.a1(), "sheet": sheet_name, "values": [], "note": format!("the range holds no data: the sheet's data is in {}", u.a1())})),
+            None => {
+                return Ok(
+                    json!({"range": r.a1(), "sheet": sheet_name, "values": [], "note": format!("the range holds no data: the sheet's data is in {}", u.a1())}),
+                );
+            }
         };
         if r != asked {
             narrowed = Some(format!("{} is larger than one read: it was read within the sheet's used range, {}", asked.a1(), r.a1()));
@@ -2285,7 +1953,7 @@ fn fit_read(v: &mut Value, part: RangeRef, q: &str) -> RangeRef {
                 "cell": at,
                 "characters": total,
                 "shown": shown,
-                "note": format!("{at} holds {total} characters, more than one answer holds: the first {shown} are here; export_range writes the whole cell to a CSV file"),
+                "note": format!("{at} holds {total} characters, more than one answer holds: the first {shown} are here; save with a .csv path and `range` writes the whole cell to a CSV file"),
             });
         }
         m = 1;
@@ -2299,7 +1967,7 @@ fn fit_read(v: &mut Value, part: RangeRef, q: &str) -> RangeRef {
 /// Turns an engine or backend message into an error the agent can act on.
 pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolError {
     let m = msg.to_ascii_lowercase();
-    let msg = format!("{tool}: {msg}");
+    let msg = format!("{}: {msg}", crate::agent::public_name(tool));
     let path = a.get("path").and_then(Value::as_str).unwrap_or("");
     let (read_root, write_root) = b.roots();
     if m.contains("automation path rejected") || m.contains("automation filesystem access is not granted") {
@@ -2332,7 +2000,7 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         return ToolError::new(
             "invalid_argument",
             msg,
-            "fix the formula where the reason says (characters count from the `=`) and send it again; evaluate_formula checks a formula without writing it, list_functions finds a function's name",
+            "fix the formula where the reason says (characters count from the `=`) and send it again; the command formulas.evaluate checks a formula without writing it, formulas.functions finds a function's name",
         );
     }
     // (item 26, 26.3.1) Excel's 32,767 characters in a cell
@@ -2351,17 +2019,13 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         return ToolError::new("cancelled", msg, "the call was stopped as asked and changed nothing; run it again when you need it");
     }
     if m.contains("no ui in headless mode") {
-        return ToolError::new(
-            contract::code::UNSUPPORTED,
-            msg,
-            "use render_range or render_sheet for a picture of the cells, or connect to the desktop app",
-        );
+        return ToolError::new(contract::code::UNSUPPORTED, msg, "use render for a picture of the cells, or connect to the desktop app");
     }
     if m.contains(&gridcraft_engine::io::WRONG_PASSWORD.to_ascii_lowercase()) {
-        return ToolError::new("wrong_password", msg, "call open_workbook again with the right `password`");
+        return ToolError::new("wrong_password", msg, "call open again with the right `password`");
     }
     if m.contains("password-protected") {
-        return ToolError::new("password_required", msg, "call open_workbook again with `password`");
+        return ToolError::new("password_required", msg, "call open again with `password`");
     }
     if m.contains("unknown command") {
         let wanted = a.get("command").and_then(Value::as_str).unwrap_or("");
@@ -2405,7 +2069,10 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         return ToolError::new(
             "locked",
             msg,
-            format!("{} or its folder cannot be changed by this server (read-only, or no permission): save under another name or in another folder inside the write root", name()),
+            format!(
+                "{} or its folder cannot be changed by this server (read-only, or no permission): save under another name or in another folder inside the write root",
+                name()
+            ),
         );
     }
     if m.contains("no space left") || m.contains("os error 28") || m.contains("os error 112") || m.contains("disk full") {
@@ -2416,10 +2083,10 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         );
     }
     if m.contains("no workbook open") {
-        return ToolError::new("no_document", msg, "call new_workbook, open_workbook or build_workbook first");
+        return ToolError::new("no_document", msg, "call new, open or build_workbook first");
     }
     if m.contains("is not available right now") {
-        return ToolError::new("not_available", msg, "inspect_workbook shows the current state (selection, sheets); change it and try again");
+        return ToolError::new("not_available", msg, "inspect shows the current state (selection, sheets); change it and try again");
     }
     // WHIQ: a limit of this process's memory says how to get more memory, not to ask for less.
     if m.contains("--max-memory-mb") {
@@ -2441,11 +2108,7 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         return ToolError::new("too_large", msg, "ask for a smaller part: a range like A1:D500, fewer rows, or fewer pages");
     }
     if m.contains("out of range") || m.contains("beyond the last") || m.contains("no page ") {
-        return ToolError::new(
-            contract::code::OUT_OF_RANGE,
-            msg,
-            "ask for rows, columns or pages that exist (inspect_workbook shows the used range)",
-        );
+        return ToolError::new(contract::code::OUT_OF_RANGE, msg, "ask for rows, columns or pages that exist (inspect shows the used range)");
     }
     if m.contains("internal error") {
         return ToolError::new(
@@ -2474,7 +2137,7 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         };
         return ToolError::new("invalid_argument", msg, next);
     }
-    ToolError::new("failed", msg, "check the arguments against the tool's schema; inspect_workbook shows the current state")
+    ToolError::new("failed", msg, "check the arguments against the tool's schema; inspect shows the current state")
 }
 
 /// WHIQ: a refusal by sheet or workbook protection: code `protected`, and a next step naming the

@@ -421,6 +421,10 @@ fn read_package(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
         wb.props.description = get("description");
         wb.props.created = get("created").trim().to_string();
         wb.props.modified = get("modified").trim().to_string();
+        wb.props.language = get("language");
+        wb.props.revision = get("revision").trim().to_string();
+        wb.props.category = get("category");
+        wb.props.content_status = get("contentStatus");
     }
     if let Some(r) = find_rel(&root_rels, "extended-properties").cloned()
         && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)

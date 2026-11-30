@@ -33,6 +33,11 @@ fn sample() -> Workbook {
         last_modified_by: "Agent".into(),
         created: "2026-01-02T03:04:05Z".into(),
         modified: "2026-10-31T08:09:10Z".into(),
+        // (item 29.8) the core properties a save dropped
+        language: "ar-SA".into(),
+        revision: "3".into(),
+        category: "Contracts".into(),
+        content_status: "Draft".into(),
     };
     wb.theme.colors[4] = 0x112233;
     wb.theme.minor_font = "Aptos".into();

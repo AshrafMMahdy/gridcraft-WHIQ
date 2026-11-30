@@ -50,7 +50,7 @@ fn arabic_sheet(m: &mut Mcp) {
             ["المجموع", null, null, "=SUM(D2:D3)"],
         ]}),
     );
-    m.ok("execute_command", json!({"command": "home.columnWidth", "params": {"cols": "A:D", "chars": 20}}));
+    m.ok("execute", json!({"command": "home.columnWidth", "params": {"cols": "A:D", "chars": 20}}));
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn arabic_png_render() {
         return;
     }
     arabic_sheet(&mut m);
-    let v = m.ok("render_range", json!({"range": "A1:D4", "path": "arabic.png", "scale": 1, "gridlines": false}));
+    let v = m.ok("render", json!({"range": "A1:D4", "path": "arabic.png", "scale": 1, "gridlines": false}));
     let png = std::fs::read(dir.join("arabic.png")).unwrap();
     assert!(png.starts_with(b"\x89PNG"), "{v}");
     let (w, h) = (v["width"].as_u64().unwrap() as u32, v["height"].as_u64().unwrap() as u32);
@@ -74,16 +74,16 @@ fn arabic_png_render() {
     let (l, r) = ink(&png, quarter, 2 * quarter, 20, 40);
     assert!(r > 10 && l == 0, "B2 number right-aligned: {l}/{r}");
     // Inline picture without a path: an MCP image block.
-    let r = m.call("render_range", json!({"range": "A1:B2", "scale": 1}));
+    let r = m.call("render", json!({"range": "A1:B2", "scale": 1}));
     let img = r["content"].as_array().unwrap().iter().find(|c| c["type"] == "image").expect("image content");
     assert_eq!(img["mimeType"], "image/png");
     assert!(img["data"].as_str().unwrap().len() > 100);
     // The whole sheet, fitted.
-    let v = m.ok("render_sheet", json!({"path": "sheet.png", "max_pixels": 600, "headings": true}));
+    let v = m.ok("render", json!({"path": "sheet.png", "max_pixels": 600, "headings": true}));
     assert!(v["width"].as_u64().unwrap() <= 601, "{v}");
     // A right-to-left sheet: column A on the right.
-    m.ok("execute_command", json!({"command": "view.rightToLeft", "params": {"on": true}}));
-    let v = m.ok("render_range", json!({"range": "A1:D1", "path": "rtl.png", "scale": 1, "gridlines": false}));
+    m.ok("execute", json!({"command": "view.rightToLeft", "params": {"on": true}}));
+    let v = m.ok("render", json!({"range": "A1:D1", "path": "rtl.png", "scale": 1, "gridlines": false}));
     let png = std::fs::read(dir.join("rtl.png")).unwrap();
     let w = v["width"].as_u64().unwrap() as u32;
     let (al, ar) = ink(&png, 3 * w / 4, w, 0, 20);
@@ -98,7 +98,7 @@ fn arabic_pdf_export_embeds_subset_fonts() {
         return;
     }
     arabic_sheet(&mut m);
-    let v = m.ok("export_pdf", json!({"path": "report.pdf"}));
+    let v = m.ok("save", json!({"path": "report.pdf"}));
     assert_eq!(v["pages"], 1, "{v}");
     let pdf = std::fs::read(dir.join("report.pdf")).unwrap();
     let text = String::from_utf8_lossy(&pdf);
@@ -143,9 +143,7 @@ fn pdf_page_setup() {
         rows.push(json!([format!("Row {i}"), i, 2.5, format!("=B{}*C{}", i + 1, i + 1), "n", "m", "w", "c", "t", "f"]));
     }
     m.ok("write_range", json!({"range": "A1", "values": rows}));
-    let v = m.ok(
-        "export_pdf",
-        json!({"path": "setup.pdf", "paper": "A4", "orientation": "landscape", "fit_width": true, "repeat_header_rows": "1:1", "footer": "&CPage &P of &N"}),
+    let v = m.ok("save", json!({"path": "setup.pdf", "paper": "A4", "orientation": "landscape", "fit_width": true, "repeat_header_rows": "1:1", "footer": "&CPage &P of &N"}),
     );
     let pages = v["pages"].as_u64().unwrap();
     assert!(pages >= 2, "{v}");
@@ -157,12 +155,12 @@ fn pdf_page_setup() {
         assert!(t.contains(&format!("Page 1 of {pages}")));
     }
     // A part of a long export.
-    let v = m.ok("export_pdf", json!({"path": "part.pdf", "pages": "2-2"}));
+    let v = m.ok("save", json!({"path": "part.pdf", "pages": "2-2"}));
     assert_eq!(v["pages"], 1, "{v}");
-    let e = m.err("export_pdf", json!({"pages": "99"}));
+    let e = m.err("save", json!({"pages": "99"}));
     assert!(e["reason"].as_str().unwrap().contains(&format!("{pages} pages")), "{e}");
     // The page setup stays on the sheet.
-    let p = m.ok("execute_command", json!({"command": "file.printPreview", "params": {}}));
+    let p = m.ok("execute", json!({"command": "file.printPreview", "params": {}}));
     assert_eq!(p["pageList"][0]["orientation"], "landscape");
     assert_eq!(p["pageList"][0]["paper"], "A4");
 }

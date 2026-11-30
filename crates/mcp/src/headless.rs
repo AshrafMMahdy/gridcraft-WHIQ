@@ -120,6 +120,19 @@ impl Backend for Headless {
         true
     }
 
+    fn doc_states(&self) -> Vec<crate::backend::DocState> {
+        self.session
+            .documents()
+            .iter()
+            .map(|o| crate::backend::DocState {
+                handle: crate::backend::handle_of(o.uid),
+                path: o.path.clone(),
+                revision: o.revision,
+                saves: o.saves,
+            })
+            .collect()
+    }
+
     fn active_document(&self) -> Option<String> {
         self.session.active().map(|d| crate::backend::handle_of(d.uid))
     }

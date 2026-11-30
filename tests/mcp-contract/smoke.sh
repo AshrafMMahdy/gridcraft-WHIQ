@@ -19,19 +19,19 @@ cat > "$REQ" <<'JSON'
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"server_status","arguments":{}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"build_workbook","arguments":{"path":"report.xlsx","title":"تقرير","sheets":[{"name":"البنود","rtl":true,"header":["البند","الكمية","السعر","الإجمالي"],"rows":[["أعمال الخرسانة",120,350.5,"=B2*C2"],["Steel works حديد",45,1200,"=B3*C3"],["المجموع","=SUM(B2:B3)",null,"=SUM(D2:D3)"]],"columns":[{"width":22},{"format":"#,##0"},{"format":"#,##0.00"},{"format":"#,##0.00"}],"freeze_header":true,"table":"TableStyleMedium2"}],"charts":[{"sheet":"البنود","kind":"col","title":"الكمية","series":[{"name":"الكمية","catRange":"$A$2:$A$3","valRange":"$B$2:$B$3"}],"at":"F2"}]}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_range","arguments":{"range":"D4"}}}
-{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"render_sheet","arguments":{"path":"report.png","max_pixels":1600}}}
-{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"export_pdf","arguments":{"path":"report.pdf","paper":"A4","orientation":"landscape","fit_width":true,"repeat_header_rows":"1:1"}}}
-{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"save_workbook","arguments":{"path":"customer.xlsx"}}}
-{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"save_workbook","arguments":{"path":"/etc/nope.xlsx"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"render","arguments":{"path":"report.png","max_pixels":1600}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"save","arguments":{"path":"report.pdf","paper":"A4","orientation":"landscape","fit_width":true,"repeat_header_rows":"1:1"}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"save","arguments":{"path":"customer.xlsx"}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"save","arguments":{"path":"/etc/nope.xlsx"}}}
 {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"readRange","arguments":{"Range":"A1:B2","bogus":1}}}
-{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"recalculate","arguments":{}}}
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"execute","arguments":{"command":"formulas.recalculate"}}}
 {"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"cancel","arguments":{}}}
-{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"open_workbook","arguments":{"path":"pivot.xlsx"}}}
-{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"execute_command","arguments":{"command":"slicer.list","params":{"sheet":"Pivot"}}}}
-{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"save_workbook","arguments":{"path":"pivot-out.xlsx"}}}
-{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"list_jobs","arguments":{}}}
+{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"open","arguments":{"path":"pivot.xlsx"}}}
+{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"execute","arguments":{"command":"slicer.list","params":{"sheet":"Pivot"}}}}
+{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"save","arguments":{"path":"pivot-out.xlsx"}}}
+{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"job_status","arguments":{}}}
 {"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"job_status","arguments":{"job_id":"job-999"}}}
-{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"roundtrip_check","arguments":{"path":"report.xlsx"}}}
+{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"open","arguments":{"path":"report.xlsx"}}}
 {"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"evict","arguments":{}}}
 {"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"read_range","arguments":{"range":"A1"}}}
 JSON
@@ -55,26 +55,27 @@ check() { # id, jq-free grep pattern, what
   if printf '%s' "$line" | grep -qE "$2"; then echo "ok   $3"; else echo "FAIL $3"; echo "     $line" | cut -c1-400; fail=1; fi
 }
 check 1 '"serverInfo":\{[^}]*"name":"gridcraft"' "initialize"
-check 2 '"name":"build_workbook".*"name":"render_range"|"name":"render_range".*"name":"build_workbook"' "tools/list has the WHIQ tools"
+check 2 '"name":"build_workbook".*"name":"render"[,}]|"name":"render"[,}].*"name":"build_workbook"' "tools/list has the WHIQ tools"
 check 3 '"server":"gridcraft"' "server_status"
 check 3 '"faces":[1-9]' "the binary embeds craft-fonts"
 check 3 '"rss_bytes":[1-9]' "memory is measured"
 check 4 '"isError":false.*"charts":1' "build_workbook (Arabic, RTL sheet, table, chart, formulas)"
 check 5 '"values":\[\[96060' "read_range of a recalculated formula"
-check 6 '"isError":false.*"width"' "render_sheet PNG"
-check 7 '"isError":false.*"pages"' "export_pdf with page setup"
+check 6 '"isError":false.*"width"' "render PNG of the sheet"
+check 7 '"isError":false.*"pages"' "save as PDF with page setup"
 check 8 'OLD_customer.xlsx' "save over an existing file renames it OLD_"
 check 9 '"code":"outside_root"' "a path outside the write root is refused with a next step"
 check 10 '"isError":false.*"warnings"' "forgiving tool name and arguments"
-check 11 '"errorCount":0' "recalculate"
+check 11 '"errorCount":0' "formulas.recalculate"
 check 12 '"status":"not_running"' "cancel with nothing running says so"
-check 13 '"isError":false' "open a workbook with a PivotTable and slicers"
+check 13 '"isError":false.*"would_drop":\[.*pivotTableDefinition' "open a workbook with a PivotTable and slicers; it says what a save would drop"
 check 14 'Pivot!PivotTable1.*Bolts|Bolts.*Pivot!PivotTable1' "the PivotTable slicers are connected"
 check 15 '"isError":false' "save it again"
 check 3 '"measured":true' "memory is measured by the OS"
-check 16 '"jobs":\[' "list_jobs"
+check 16 '"jobs":\[' "job_status lists the jobs"
 check 17 '"code":"not_found"' "job_status of an unknown job"
-check 18 '"lossless":' "roundtrip_check"
+check 18 '"isError":false.*"document":"doc-' "open a GridCraft-made workbook"
+if grep -E '"id":18[,}]' "$OUT" | grep -q '"would_drop"'; then echo "FAIL a GridCraft-made workbook would drop something"; fail=1; else echo "ok   nothing a save would drop"; fi
 check 19 '"evicted":\[' "evict"
 check 20 '"code":"evicted"' "a call after evict names the recovered file"
 for f in report.xlsx customer.xlsx OLD_customer.xlsx report.png report.pdf pivot-out.xlsx; do

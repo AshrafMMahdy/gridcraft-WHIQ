@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::backend::Backend;
 use crate::contract::{self, ToolError};
-use crate::whiq::{CallState, Settings, all_definitions, run_tool};
+use crate::whiq::{CallState, Settings, run_tool};
 
 /// The MCP revision we implement.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -24,21 +24,6 @@ const RESOURCE_NOT_FOUND: i64 = -32002;
 // AGREED LIMIT (owner, 2026-11-28): 16 MB — the longest request line Server::serve reads (the runtime the platform uses reads whole JSON lines) — why: item
 // 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a request is held in memory.
 const MAX_LINE: usize = 16 * 1024 * 1024;
-
-const INSTRUCTIONS: &str = "GridCraft is a spreadsheet app (an Excel clone). Cells use A1 notation (\"B2\", \"A1:D10\", \
-\"Sheet2!A1:B3\"). Every action is a command: find ids and parameters with list_commands and run any of them with \
-execute_command. Convenience tools cover the common flow: write_range / set_cell to enter values and formulas (strings \
-starting with = are formulas), read_range / get_cell to read computed values back, format_range, create_table, \
-insert_chart, sort_range, filter, evaluate_formula (try a formula without changing the sheet), undo / redo, \
-open_workbook / save_workbook. inspect_workbook summarizes sheets, used ranges, tables, charts and names. \
-list_functions lists the worksheet functions. WHIQ: build_workbook makes a whole workbook (sheets, formats, tables, native \
-charts) from JSON; render_range / render_sheet give PNG pictures and export_pdf a PDF with page setup (Arabic shaped, \
-fonts embedded); recalculate recomputes every formula; insert_rows, delete_columns, rename_sheet, conditional_format, \
-data_validation edit in place. Every failure says what to do next (`next_step`); `busy` means retry after \
-`retry_after_ms`; long calls answer with a `job_id` to poll with job_status; server_status always answers. Saves never \
-replace an existing file silently (it becomes OLD_<name>; pass overwrite: true to replace it). open_workbook, \
-new_workbook and build_workbook answer with a `document` handle: pass it as `document` to act on that workbook while \
-others are open; close_workbook frees one.";
 
 /// Resource URIs.
 pub const WORKBOOK_URI: &str = "gridcraft://workbook";
@@ -199,7 +184,8 @@ impl Server {
             Some(v @ Value::Object(_)) => v.clone(),
             Some(_) => return error(id, INVALID_PARAMS, "tool `arguments` must be an object"),
         };
-        let names: Vec<String> = all_definitions().iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
+        // (item 29.8) the names a client calls; each runs its internal tool
+        let names = crate::agent::callable_names();
         let Some(name) = contract::normalize_tool_name(asked, &names) else {
             let near = contract::closest(asked, names.iter().map(String::as_str), 3);
             let e = ToolError::new("not_found", format!("unknown tool `{asked}`"), "call tools/list; the closest tools are in `closest`")
@@ -210,7 +196,8 @@ impl Server {
         if name != asked {
             self.state.call_warnings.push(format!("tool `{asked}` was read as `{name}`"));
         }
-        response(id, run_tool(self.backend.as_mut(), &mut self.state, &name, &args).to_value())
+        let inner = crate::agent::to_internal(&name, &args);
+        response(id, run_tool(self.backend.as_mut(), &mut self.state, &inner, &args).to_value())
     }
 
     fn notification(&mut self, method: &str) {
@@ -230,7 +217,7 @@ impl Server {
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}, "resources": {"listChanged": false, "subscribe": false}, "prompts": {"listChanged": false}},
                     "serverInfo": {"name": "gridcraft", "title": "GridCraft", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": format!("{INSTRUCTIONS} Backend: {}.", self.backend.describe()),
+                    "instructions": format!("{} Backend: {}.", crate::agent::INSTRUCTIONS, self.backend.describe()),
                 }))
             }
             "ping" => Ok(json!({})),

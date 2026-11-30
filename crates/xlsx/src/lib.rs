@@ -53,6 +53,7 @@ pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{read_csv, read_csv_noted, write_csv, write_csv_range_into};
 pub use ods::read_ods;
 pub use passthrough::rebase_links;
+pub use tables::{builtin_format, col_width_to_px};
 pub use xls::read_xls;
 pub use xlsb::read_xlsb;
 
