@@ -1127,8 +1127,22 @@ listed with the desktop app only, as before.
   the row and column commands, chart.delete, edit.find and edit.replace; `clear` on table.convertToRange; `range` on data.filterBy;
   `offset` / `limit` on formulas.functions (`agent::EXTRAS`). Found by the argument map of item 29.8: the route read them, the list
   did not say so, so an agent could not find them.
-- **`documents_touched`** on every answer that opened, closed, saved or changed a workbook: `{opened, closed, saved: [{document, path}],
+- **Found by the before/after jobs of item 29.8, fixed:**
+  - insert.chart (and build_workbook's `charts[].data`) given a range of several areas ("A1:A9,D1:D9") charted the first area only,
+    without a word: refused, naming the way (one block, or chart.setSeries for columns apart). Excel's chart from separate columns is
+    the platform's ledger point 29.8.3.
+  - A filter set on a table's cells (data.filterBy) was saved with its rows hidden and no filter: the model keeps it as the sheet's
+    filter, which is never written over a table; its criteria now go in the table's own `autoFilter`, as Excel keeps them.
+  - A batch warned "named no sheet" for a workbook-wide operation (edit.replace, a defined name whose refersTo names its sheet): only
+    an operation that names cells (range, cell, rows, cols) is warned now.
+  - list_commands {search} also returned the MCP's format.range for any search containing "format": it matches as the engine's
+    entries do (a substring of its id or label).
+  - The instructions give the common commands' key parameters (the conditional-format rule, a chart's anchor `at` and titles,
+    chart.set / chart.setSeries, both forms of a sort key) and say to look one up with list_commands {search}, not the whole list.
+- **`documents_touched`** on every answer that opened, closed, saved or changed a workbook: `{opened: [{document, path}], closed, saved: [{document, path}],
   changed}` (from each document's revision and saves, before and after the call). The platform tracks the documents from it.
+  An opened workbook carries its file (`{document, path}`: none for a new one, the saved file for one built with `path`), so a
+  supervisor knows which file a document is on from the answer, not from the tool that opened it.
 - **`would_drop`** (owner, D2 A): `open` of an .xlsx or .xlsm says what a save would drop (the round-trip check, run on open) and how
   to proceed in `next_step`; nothing when nothing would. `roundtrip_check` and `list_jobs` (`job_status` without a job_id) are gone.
   The check now reads what a save writes otherwise and loses nothing as not lost: empty containers, default print settings, inline

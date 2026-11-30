@@ -505,6 +505,13 @@ fn structural_tools_confirm_and_a_sheetless_batch_op_names_the_active_sheet() {
     assert!(res[1].get("sheet").is_none(), "{r}");
     let w = r["warnings"].to_string();
     assert!(w.contains("named no sheet"), "{r}");
+    // (item 29.8) a workbook-wide operation names no cells: no such warning (edit.replace, a defined name whose refersTo has its sheet)
+    let r = ok(
+        &mut s,
+        "batch",
+        json!({"commands": [{"command": "edit.replace", "params": {"what": "zzz-none", "with": "y"}}, {"command": "formulas.defineName", "params": {"name": "Rate", "refersTo": "=Costs!$C$2"}}]}),
+    );
+    assert!(!r["warnings"].to_string().contains("named no sheet"), "{r}");
 }
 
 /// WHIQ 2026-11-02 (pilot): `add_sheet` without a position appends after the LAST sheet, as its description says — the
@@ -519,4 +526,22 @@ fn add_sheet_without_a_position_appends_at_the_end() {
     let wb = ok(&mut s, "inspect", json!({}));
     let names: Vec<String> = wb["sheets"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap_or_default().to_string()).collect();
     assert_eq!(names, ["L2", "Basis", "Findings", "L1"], "{wb}");
+}
+
+/// (item 29.8, the before/after jobs) A filter set on a table's cells is saved as the table's filter: the rows it hides were saved
+/// hidden with no filter on them (the sheet's filter is never written over a table), so Excel showed hidden rows and no filter.
+#[test]
+fn a_filter_on_a_table_is_saved_as_the_tables_filter() {
+    let mut s = server();
+    ok(&mut s, "build_workbook", json!({"sheets": [{"name": "Acts", "rows": [["id", "trade"], [1, "Civil"], [2, "MEP"], [3, "Civil"], [4, "MEP"]]}]}));
+    ok(&mut s, "execute", json!({"command": "insert.table", "params": {"range": "Acts!A1:B5"}}));
+    let f = ok(&mut s, "execute", json!({"command": "data.filterBy", "params": {"range": "Acts!A1:B5", "column": "B", "values": ["Civil"]}}));
+    assert!(f.to_string().contains("hiddenRows"), "{f}");
+    let path = std::env::temp_dir().join(format!("gc-table-filter-{}.xlsx", std::process::id()));
+    save(&mut s, &path);
+    let table = part(&path, "xl/tables/table1.xml");
+    assert!(table.contains("<filterColumn colId=\"1\">") && table.contains("Civil"), "{table}");
+    let sheet = part(&path, "xl/worksheets/sheet1.xml");
+    assert!(!sheet.contains("<autoFilter"), "no sheet filter over the table: {sheet}");
+    let _ = std::fs::remove_file(&path);
 }

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{
-    Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, LineInfo, Orientation, Sheet, SparklineKind, Style, Table,
+    AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, LineInfo, Orientation, Sheet, SparklineKind, Style, Table,
     TotalsFn, Validation, ValidationKind, Workbook, default_icon_thresholds, icon_count,
 };
 
@@ -660,7 +660,10 @@ fn write_sheet_with(wb: &Workbook, si: usize, selected: bool, out: &mut Out, sin
             let n = out.tables;
             let name = table_name(&t.name, &mut used_names, out.table_id);
             out.slicer_plan.table_ids.push((t.name.clone(), out.table_id));
-            let xml = table_xml(t, cols, &name, out.table_id, out);
+            // (WHIQ item 29.8) a filter set on a table's cells is the sheet's filter in the model, which is never written over a table
+            // (Excel refuses that); its criteria go in the table's own autoFilter, as Excel keeps a table's filter
+            let carried = carried_filter(t, sheet.autofilter.as_ref());
+            let xml = table_xml(carried.as_ref().unwrap_or(t), cols, &name, out.table_id, out);
             out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());
             let rid = rels.add("table", &format!("../tables/table{n}.xml"));
             let _ = write!(parts, "<tablePart r:id=\"{rid}\"/>");
@@ -1118,6 +1121,24 @@ fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], out: &mu
     }
     s.push_str("</autoFilter>");
     s
+}
+
+/// Table `t` with the criteria of the sheet's filter `af` laid over it (same header row), when the table has none of its own.
+fn carried_filter(t: &Table, af: Option<&AutoFilter>) -> Option<Table> {
+    let af = af.filter(|af| t.filter.is_empty() && !af.criteria.is_empty() && t.header_row && af.range.start.row == t.range.start.row)?;
+    if !t.range.intersects(&af.range) {
+        return None;
+    }
+    let shift = i64::from(af.range.start.col) - i64::from(t.range.start.col);
+    let filter: Vec<(u32, FilterCriterion)> = af
+        .criteria
+        .iter()
+        .filter_map(|(off, c)| {
+            let n = i64::from(*off) + shift;
+            (n >= 0 && n < i64::from(t.range.width())).then(|| (n as u32, c.clone()))
+        })
+        .collect();
+    (!filter.is_empty()).then(|| Table { filter, filter_button: true, ..t.clone() })
 }
 
 fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> String {

@@ -134,6 +134,9 @@ fn malformed_input_never_panics() {
     assert_eq!(invalid(&mut s, json!({"command": "cell.set", "params": {"cell": "A1"}}), "execute"), "invalid_argument");
     invalid(&mut s, json!({"command": "cell.set", "params": {"cell": 5, "input": "x"}}), "execute");
     assert_eq!(invalid(&mut s, json!({"command": "insert.chart", "params": {"range": "A1", "type": "piechart"}}), "execute"), "invalid_argument");
+    // (item 29.8) a chart of several areas was made from the first area only, without a word: refused, with the way to do it
+    assert_eq!(invalid(&mut s, json!({"command": "insert.chart", "params": {"range": "A1:A9,D1:D9", "type": "line"}}), "execute"), "invalid_argument");
+    assert_eq!(invalid(&mut s, json!({"sheets": [{"name": "S", "rows": [["a", 1, 2], ["b", 3, 4]]}], "charts": [{"sheet": "S", "type": "line", "data": "S!A1:A2,S!C1:C2"}]}), "build_workbook"), "invalid_argument");
     assert_eq!(invalid(&mut s, json!({"cell": "A1"}), "execute"), "invalid_argument");
     let r = call(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "A1"}, "bogus": 1}));
     assert_eq!(r["isError"], false, "{r}");
@@ -1240,7 +1243,7 @@ fn answers_say_which_documents_a_call_touched() {
     let _ = std::fs::remove_file(&path);
     let a = structured(&mut s, "new", json!({}));
     let doc = a["document"].as_str().unwrap().to_string();
-    assert!(a["documents_touched"]["opened"].as_array().unwrap().contains(&json!(doc)), "{a}");
+    assert!(a["documents_touched"]["opened"].as_array().unwrap().contains(&json!({"document": doc, "path": null})), "a new workbook has no file: {a}");
     let v = structured(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "x"}}));
     assert_eq!(v["documents_touched"], json!({"changed": [doc]}), "{v}");
     let v = structured(&mut s, "read_range", json!({"range": "A1"}));

@@ -308,6 +308,20 @@ pub fn with_extras(list: &mut serde_json::Value) {
     }
 }
 
+/// How many areas a reference names: "A1:A9,D1:D9" is two (a comma inside a quoted sheet name is the name's).
+fn areas(r: &str) -> usize {
+    let mut n = usize::from(!r.trim().is_empty());
+    let mut quoted = false;
+    for ch in r.chars() {
+        match ch {
+            '\'' => quoted = !quoted,
+            ',' if !quoted => n += 1,
+            _ => {}
+        }
+    }
+    n
+}
+
 /// The chart types insert.chart takes (the engine's, by these names).
 const CHART_TYPES: &[&str] = &[
     "column",
@@ -377,6 +391,12 @@ pub fn route(
             run(b, "formulas.functions", Value::Object(q)).map(|v| crate::whiq::paged(v, &a)).map_err(|e| classify(b, e))
         }
         // a scatter chart is drawn with straight lines unless `line: false` (or subtype lines)
+        "insert.chart" if areas(a.get("range").and_then(Value::as_str).unwrap_or("")) > 1 => Err(err(
+            "invalid_argument",
+            format!("insert.chart: `range` names {} areas; a chart is made from one block (the engine charted only the first area)", areas(a.get("range").and_then(Value::as_str).unwrap_or(""))),
+            "insert the chart on one block (A1:D9, the categories in its first column), or on the first area and give each other column \
+             with chart.setSeries {chart, series: n, values, categories}",
+        )),
         "insert.chart" => {
             let mut q = p.clone();
             // a chart type in any case ("Column"), as the tool insert_chart read it
@@ -504,8 +524,13 @@ pub fn route(
 
 // ------------------------------------------------------------------ what a call did to the open documents
 
+/// A document's file as an answer names it: absolute (as the platform's staging paths are).
+fn abs_path(p: &str) -> String {
+    std::path::absolute(p).map(|a| a.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
+}
+
 /// What a call did to the open workbooks, from their state before and after it: opened, closed, saved (to its file, the
-/// workbook's own format) and changed. A supervisor reads it instead of guessing from the tool's name; empty lists are left out.
+/// workbook's own format) and changed; an opened workbook with its file (none for a new one). A supervisor reads it instead of guessing from the tool's name; empty lists are left out.
 pub fn touched(before: &[crate::backend::DocState], after: &[crate::backend::DocState]) -> Option<Value> {
     let find = |l: &[crate::backend::DocState], h: &str| l.iter().find(|d| d.handle == h).cloned();
     let mut opened = vec![];
@@ -514,7 +539,7 @@ pub fn touched(before: &[crate::backend::DocState], after: &[crate::backend::Doc
     let mut changed = vec![];
     for d in after {
         match find(before, &d.handle) {
-            None => opened.push(json!(d.handle)),
+            None => opened.push(json!({"document": d.handle, "path": d.path.as_deref().map(abs_path)})),
             Some(o) => {
                 if d.saves > o.saves {
                     saved.push(json!({"document": d.handle, "path": d.path}));
@@ -547,12 +572,15 @@ as `document` to act on that workbook while others are open (default: the active
 other — PDF, CSV, HTML — writes a copy); close frees one. read_range reads values (formulas: true the formulas, formatted: true \
 the displayed text), write_range writes a block (strings starting with = are formulas), export_markdown reads any size as text, \
 inspect summarizes the workbook, render draws a range or sheet as a picture. Every other action is a command, run with execute \
-or many in one call with batch (one undo step, undone as a whole when one fails unless keepGoing): list_commands finds them and \
-says their params. The common ones: cell.set {cell, input} · cell.get {cell} · format.range {range, bold, fillColor, numberFormat, \
+or many in one call with batch (one undo step, undone as a whole when one fails unless keepGoing): list_commands {search: \
+\"conditionalFormat\"} gives a command's full params (search: the whole list is long). The common ones: cell.set {cell, input} · cell.get {cell} · format.range {range, bold, fillColor, numberFormat, \
 borders…} · home.insertRows / home.deleteRows {rows: \"Sheet!5:7\"} · home.insertColumns / home.deleteColumns {cols} · \
-home.insertSheet {name, before?} · sheet.rename {sheet, name} · home.deleteSheet {sheet} · insert.chart {range, type, title…} · \
-chart.delete {chart} · insert.table {range, style?} · table.convertToRange {table, clear?} · data.sort {range, keys: [\"C desc\"]} · \
-data.filterBy {range, column, values} · home.conditionalFormat {range, rule} · data.validation {range, type, formula1} · \
+home.insertSheet {name, before?} · sheet.rename {sheet, name} · home.deleteSheet {sheet} · insert.chart {range, type, title, at: \
+\"H2\", xTitle?, yTitle?} · chart.set {chart, type?, title?, legend?} · chart.setSeries {chart, series: n, values?, categories?} · \
+chart.delete {chart} · insert.table {range, style?} · table.convertToRange {table, clear?} · data.sort {range, keys: [\"C desc\"] or \
+[{column: \"C\", order: \"desc\"}]} · data.filterBy {range, column, values} · home.conditionalFormat {range, rule: {type: \
+cellIs|expression|colorScale|dataBar|iconSet|…, operator?, value?, formula?, preset?: lightRedFill|greenFill|…}} · data.validation \
+{range, type, formula1} · \
 edit.find {what} · edit.replace {what, with} · review.newComment / review.newNote {cell, text} · review.listComments · \
 formulas.defineName {name, refersTo} · formulas.evaluate {formula} (without changing a cell) · formulas.recalculate · \
 formulas.functions {search} · edit.undo / edit.redo {steps} · selection.set {range}. Answers: a failure says what to do next \

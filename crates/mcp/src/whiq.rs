@@ -769,12 +769,21 @@ pub(crate) fn confirmed(b: &mut dyn Backend, a: &Args, v: Value, what: Value) ->
 }
 
 /// The sheet an operation names (its `sheet`, or a `Sheet!A1` range / cell), if any.
+/// The reference keys an operation names cells with.
+const CELL_KEYS: [&str; 6] = ["range", "cell", "ref", "target", "rows", "cols"];
+
+/// Whether operation `op` names cells (a reference key): only then can it land on the wrong sheet.
+fn names_cells(op: &Value) -> bool {
+    let o = op.get("params").unwrap_or(op);
+    CELL_KEYS.iter().any(|k| o.get(*k).and_then(Value::as_str).is_some_and(|r| !r.trim().is_empty()))
+}
+
 fn named_sheet(op: &Value) -> Option<String> {
     let o = op.get("params").or_else(|| op.get("args")).or_else(|| op.get("arguments")).unwrap_or(op);
     if let Some(s) = o.get("sheet").and_then(Value::as_str) {
         return Some(s.to_string());
     }
-    ["range", "cell", "ref", "target"]
+    CELL_KEYS
         .iter()
         .find_map(|k| o.get(*k).and_then(Value::as_str))
         .and_then(|r| r.rsplit_once('!').map(|(sh, _)| sh.trim_matches('\'').to_string()))
@@ -1290,7 +1299,9 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
             // (item 29.8) the MCP's own command: several formats of a range in one step
             let q = a.get("search").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
             let entry = crate::agent::format_range_entry();
-            let hit = q.is_empty() || ["format.range", "format cells", "format", "range"].iter().any(|k| k.contains(q.as_str()) || q.contains(k));
+            // a substring of its id or label, as the engine's own entries are searched
+            let label = entry["label"].as_str().unwrap_or("").to_ascii_lowercase();
+            let hit = q.is_empty() || "format.range".contains(q.as_str()) || label.contains(q.as_str());
             if hit && let Some(l) = v.as_array_mut() {
                 l.insert(0, entry);
             }
@@ -1618,7 +1629,9 @@ fn batch(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Va
         }
         // WHIQ (2026-11-01): an operation that names no sheet acts on the ACTIVE one — the result says which, and a
         // workbook of several sheets gets a warning (a hosted run overwrote another sheet's formula this way, silently).
-        let implicit = if named_sheet(op).is_none() { active_sheet_name(b) } else { None };
+        // (item 29.8) only an operation that gives a cell, range, row or column reference: a workbook-wide one (edit.replace, a
+        // defined name whose refersTo names its sheet, recalculate) acts on no sheet, and warned wrongly
+        let implicit = if names_cells(op) && named_sheet(op).is_none() { active_sheet_name(b) } else { None };
         match batch_op(b, op, warnings) {
             Ok((name, v)) => {
                 let mut r = json!({"index": i, "op": name, "ok": true, "result": v});
