@@ -1139,5 +1139,8 @@ listed with the desktop app only, as before.
 - **The remote backend** reconnects before it sends on a connection the app closed since the last call (it restarted), instead of
   sending into it and answering that the app did not answer (`backend::open`); the test `remote_backend_over_tcp` waits for the
   fake app to hang up (it raced before).
-- Tests: `tests::answers_say_which_documents_a_call_touched`, `roundtrip::tests::what_a_save_writes_otherwise_is_not_a_loss`,
+- **A command that changes nothing is a read**: its long answer pages by size with `continue_from`, as the read tools it replaced
+  did (list_comments, list_functions, get_cell), instead of the list rule of a call that changes something (25 shown, the rest in a
+  file). It is known by its effect: the call touched no workbook.
+- Tests: `tests::a_command_that_reads_answers_as_the_read_tool_did`, `tests::answers_say_which_documents_a_call_touched`, `roundtrip::tests::what_a_save_writes_otherwise_is_not_a_loss`,
   contract `open_says_what_a_save_would_drop`; every earlier test rewritten to the tools and commands above, its assertions kept.

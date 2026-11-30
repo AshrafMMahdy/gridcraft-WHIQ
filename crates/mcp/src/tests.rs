@@ -1267,3 +1267,18 @@ fn answers_say_which_documents_a_call_touched() {
     assert!(!e.contains("export_pdf") && !e.contains("save_workbook"), "{e}");
     let _ = std::fs::remove_file(&path);
 }
+
+// item 29.8: a command that changes nothing is a read: its long list comes whole (paged by size), not cut to 25 as a change's is
+#[test]
+fn a_command_that_reads_answers_as_the_read_tool_did() {
+    let mut s = server();
+    let rows: Vec<Value> = (1..=40).map(|i| json!([format!("item {i}")])).collect();
+    structured(&mut s, "write_range", json!({"range": "A1", "values": rows}));
+    let ops: Vec<Value> =
+        (1..=40).map(|i| json!({"command": "review.newNote", "params": {"cell": format!("A{i}"), "text": format!("note {i}")}})).collect();
+    structured(&mut s, "batch", json!({"ops": ops}));
+    let v = structured(&mut s, "execute", json!({"command": "review.listComments", "params": {}}));
+    let text = v.to_string();
+    assert!(text.contains("note 40") && !text.contains("_total\""), "all forty, not 25 and a file: {}", &text[..400.min(text.len())]);
+    assert!(v.get("documents_touched").is_none(), "{v}");
+}

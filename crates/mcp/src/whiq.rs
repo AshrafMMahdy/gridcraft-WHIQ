@@ -936,6 +936,10 @@ pub fn with_globals(mut tools: Vec<Value>) -> Vec<Value> {
             if read_only && name != "read_range" {
                 props.entry("continue_from").or_insert(int("Resume an answer cut by size"));
             }
+            // (item 29.8) a command that changes nothing pages as the read tools it replaced did (list_comments, list_functions…)
+            if name == "execute_command" {
+                props.entry("continue_from").or_insert(int("Resume an answer cut by size (a command that changed nothing: a read)"));
+            }
             if name == "export_markdown" {
                 props.insert(
                     "max_bytes".into(),
@@ -1115,13 +1119,16 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
             if let (Some(h), Some(o)) = (&handle, v.as_object_mut()) {
                 o.insert("document".into(), json!(h));
             }
+            // (item 29.8) a command that changed no workbook is a read: its long answer pages by size, as the read tools the
+            // commands replaced did, and is not cut to 25 by the list rule of a call that changes something
+            let changed_nothing = docs_touched.is_none();
             if let Some(t) = docs_touched {
                 if !v.is_object() {
                     v = json!({"result": v});
                 }
                 v["documents_touched"] = t;
             }
-            let read_only = def["annotations"]["readOnlyHint"].as_bool() == Some(true);
+            let read_only = def["annotations"]["readOnlyHint"].as_bool() == Some(true) || (name == "execute_command" && changed_nothing);
             let from = raw
                 .get("continue_from")
                 .and_then(Value::as_u64)
