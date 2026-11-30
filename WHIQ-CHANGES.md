@@ -1154,6 +1154,9 @@ listed with the desktop app only, as before.
   - The round-trip check on open compares docProps/app.xml: a save that lost Manager or HyperlinkBase said nothing; only Excel's own
     statistics (application, version, the sheet names list, …) read as not lost.
   - `save` to a .pdf with `sheet` prints that sheet (it printed the active one); to a .tsv it writes tabs (it wrote commas).
+  - The check on open cost a 6.8 MB, 200,000-row workbook 16 s and 1 GB (the open alone: 3.8 s, 255 MB): it read the workbook a
+    second time, and listed every cell's attributes to count the string cells. It now saves the workbook the open read (a file
+    already open with changes is read again) and counts as it reads: 9.6 s and 258 MB; a 20,000-row one 0.9 s against 0.4 s.
 - **`would_drop`** (owner, D2 A): `open` of an .xlsx or .xlsm says what a save would drop (the round-trip check, run on open) and how
   to proceed in `next_step`; nothing when nothing would. `roundtrip_check` and `list_jobs` (`job_status` without a job_id) are gone.
   The check now reads what a save writes otherwise and loses nothing as not lost: empty containers, default print settings, inline

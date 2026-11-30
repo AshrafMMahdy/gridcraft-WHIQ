@@ -41,7 +41,8 @@ fn parts<R: Read + std::io::Seek>(r: R) -> Result<BTreeMap<String, PartInfo>, St
                 return Err(format!("XML part {name} ({} MB) is larger than this process compares in memory ({} MB)", size >> 20, per_part >> 20));
             }
             let mut f = z.by_index(i).map_err(|e| format!("unreadable part: {e}"))?;
-            let mut b = Vec::with_capacity(size.min(16 << 20) as usize);
+            // (its size as the package states it, at most the share above: read without growing the buffer past it)
+            let mut b = Vec::with_capacity(size as usize);
             f.by_ref().take(per_part.saturating_add(1)).read_to_end(&mut b).map_err(|e| format!("{name}: {e}"))?;
             Some(b)
         } else {
@@ -651,8 +652,28 @@ fn bookkeeping_exts(xml: &[u8]) -> usize {
 /// A worksheet's strings: (inline ones — an `<is>` each; a cell marked inline with no text is blank —, cells from the shared-strings
 /// table).
 fn string_cells(xml: &[u8]) -> (usize, usize) {
-    let shared = elements_with_attrs(xml, "c").iter().filter(|c| c.get("t").is_some_and(|v| v == "s")).count();
-    (elements_with_attrs(xml, "is").len(), shared)
+    (count_elements(xml, "is", None), count_elements(xml, "c", Some(("t", "s"))))
+}
+
+/// How many elements named `local` (namespaces ignored) an XML part holds — those with attribute `attr` equal to the value, when
+/// given — counted as read (item 29.8, blind review H2: a list of every cell's attributes, to count the string cells of a
+/// 200,000-row sheet, took about 600 MB).
+fn count_elements(xml: &[u8], local: &str, attr: Option<(&str, &str)>) -> usize {
+    let (mut r, mut buf, mut n) = (quick_xml::Reader::from_reader(xml), Vec::new(), 0);
+    loop {
+        match r.read_event_into(&mut buf) {
+            Ok(quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e)) if e.local_name().as_ref() == local.as_bytes() => {
+                let hit = attr.is_none_or(|(k, v)| {
+                    e.attributes().flatten().any(|a| a.key.local_name().as_ref() == k.as_bytes() && a.value.as_ref() == v.as_bytes())
+                });
+                n += usize::from(hit);
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    n
 }
 
 /// Elements of an inline string (`<c t="inlineStr"><is>…`) in a worksheet: moved to the shared-strings table, not lost, when the
@@ -1078,6 +1099,15 @@ mod tests {
             parts.push(("xl/sharedStrings.xml", x.as_bytes()));
         }
         package(&parts)
+    }
+
+    /// (item 29.8, blind review H2) the string cells of a sheet are counted as the part is read, not from a list of every cell
+    #[test]
+    fn string_cells_are_counted_as_read() {
+        let xml = br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>x</t></is></c><c r="C1"><v>2</v></c><c r="D1" t="s"/></row></sheetData></worksheet>"#;
+        assert_eq!(string_cells(xml), (1, 2));
+        assert_eq!(count_elements(xml, "c", None), 4);
+        assert_eq!(count_elements(xml, "c", None), elements_with_attrs(xml, "c").len());
     }
 
     // item 29.8: what a save rewrites without losing anything is not a loss; what it loses still is

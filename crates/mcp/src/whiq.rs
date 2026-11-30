@@ -657,18 +657,21 @@ pub(crate) fn dispatch_extra(b: &mut dyn Backend, name: &str, a: &Args) -> Resul
     }
 }
 
-/// What a save would drop from the .xlsx / .xlsm at `path`: the file read, saved into a scratch file and compared part by part
-/// (neither package held in memory; binary parts compare by their zip CRC).
-pub(crate) fn roundtrip_value(path: &str) -> Result<Value, String> {
+/// What a save would drop from the .xlsx / .xlsm at `path`: the workbook saved into a scratch file and compared with the file part
+/// by part (neither package held in memory; binary parts compare by their zip CRC). `opened`: the workbook as the open just read
+/// it from that file (item 29.8, blind review H2: it was read a second time — on a 200,000-row workbook 3.8 s and 220 MB more);
+/// without it the file is read here.
+pub(crate) fn roundtrip_value(path: &str, opened: Option<std::sync::Arc<gridcraft_engine::model::Workbook>>) -> Result<Value, String> {
     gridcraft_engine::core::progress::step_in("round trip: reading", 0, 2);
-    // WHIQ: neither package is held in memory: the workbook is read from its file, saved
-    // into a scratch file, and binary parts compare by their zip CRC.
-    let (wb, _) = match gridcraft_engine::io::open_xlsx_file(path).map_err(|e| format!("{path}: {e}"))? {
-        Some(x) => x,
-        None => {
-            let bytes = gridcraft_engine::io::read_file(path).map_err(|e| e.to_string())?;
-            gridcraft_engine::io::open_bytes(path, &bytes).map_err(|e| format!("{path}: {e}"))?
-        }
+    let wb = match opened {
+        Some(wb) => wb,
+        None => std::sync::Arc::new(match gridcraft_engine::io::open_xlsx_file(path).map_err(|e| format!("{path}: {e}"))? {
+            Some((wb, _)) => wb,
+            None => {
+                let bytes = gridcraft_engine::io::read_file(path).map_err(|e| e.to_string())?;
+                gridcraft_engine::io::open_bytes(path, &bytes).map_err(|e| format!("{path}: {e}"))?.0
+            }
+        }),
     };
     gridcraft_engine::core::progress::step_in("round trip: saving and comparing", 1, 2);
     let kind = gridcraft_engine::xlsx::XlsxKind::from_path(path);
@@ -700,7 +703,7 @@ pub(crate) fn roundtrip_value(path: &str) -> Result<Value, String> {
 
 /// (item 29.8, owner 2026-11-30, D2 A) the open of an .xlsx or .xlsm says what a save would drop (`would_drop`), so the agent knows
 /// before it edits a customer's workbook; nothing is said when nothing would be. A check that cannot be made says so.
-fn save_check(v: &mut Value, a: &Args) {
+fn save_check(b: &dyn Backend, v: &mut Value, a: &Args) {
     let Some(path) = a.get("path").and_then(Value::as_str) else { return };
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if !matches!(ext.as_str(), "xlsx" | "xlsm") || !v.is_object() {
@@ -714,7 +717,11 @@ fn save_check(v: &mut Value, a: &Args) {
     if read.is_err() || &magic != b"PK\x03\x04" {
         return;
     }
-    match roundtrip_value(path) {
+    // the workbook the open just read, when it is that file with nothing changed (an open of a file already open with edits is
+    // read again from the file)
+    let same = |p: &str| std::fs::canonicalize(p).ok().zip(std::fs::canonicalize(path).ok()).is_some_and(|(x, y)| x == y);
+    let opened = b.snapshot().filter(|s| !s.dirty && s.path.as_deref().is_some_and(same)).map(|s| s.wb);
+    match roundtrip_value(path, opened) {
         Ok(r) if r["lossless"] == true => {}
         Ok(r) => {
             v["would_drop"] = r["problems"].clone();
@@ -1320,7 +1327,7 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
         "execute_command" => execute_command(b, a, warnings),
         "open_workbook" => {
             let mut v = crate::tools::dispatch(b, name, a).map_err(|e| classify(b, name, a, &e))?;
-            save_check(&mut v, a);
+            save_check(b, &mut v, a);
             Ok(v)
         }
         _ => crate::tools::dispatch(b, name, a).map_err(|e| classify(b, name, a, &e)),
