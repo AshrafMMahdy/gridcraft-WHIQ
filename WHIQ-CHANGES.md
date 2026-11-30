@@ -1123,6 +1123,10 @@ listed with the desktop app only, as before.
 - **The files a command reads**: `execute` and `batch` carry `_meta["whiq/files"].commands` — the commands that read a file the call
   names and the params naming it (`insert.picture`, `data.fromTextCsv`, `data.getData`: `path`), so a supervisor stages those files
   as it stages a tool's `read` arguments. The contract test checks the list and that each is a command.
+- **list_commands shows what a route reads**: a command that took over a tool's parameters says them in its summary — `sheet` on
+  the row and column commands, chart.delete, edit.find and edit.replace; `clear` on table.convertToRange; `range` on data.filterBy;
+  `offset` / `limit` on formulas.functions (`agent::EXTRAS`). Found by the argument map of item 29.8: the route read them, the list
+  did not say so, so an agent could not find them.
 - **`documents_touched`** on every answer that opened, closed, saved or changed a workbook: `{opened, closed, saved: [{document, path}],
   changed}` (from each document's revision and saves, before and after the call). The platform tracks the documents from it.
 - **`would_drop`** (owner, D2 A): `open` of an .xlsx or .xlsm says what a save would drop (the round-trip check, run on open) and how

@@ -806,6 +806,9 @@ fn annotations() {
         let l = m.ok("list_commands", json!({"search": id}));
         assert!(l.to_string().contains(&format!("\"{id}\"")), "{id} is a command: {l}");
     }
+    // a command shows the parameters its route reads (the tool it replaced read them): an agent finds them with the command
+    let l = m.ok("list_commands", json!({"search": "table.convertToRange"}));
+    assert!(l.to_string().contains("clear?: bool"), "{l}");
     for t in tools {
         for k in t["_meta"]["whiq/files"]["read"].as_array().into_iter().flatten() {
             assert!(t["inputSchema"]["properties"][k.as_str().unwrap()].is_object(), "{}: `{k}` is in its schema", t["name"]);

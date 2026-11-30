@@ -1286,6 +1286,7 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
         // sheet named by text is the sheet of that name ("2" was the third sheet unless one was named "2"), by a number its index
         "list_commands" => {
             let mut v = b.call("engine.commands", pick(a, &["search"])).map_err(|e| classify(b, name, a, &e))?;
+            crate::agent::with_extras(&mut v);
             // (item 29.8) the MCP's own command: several formats of a range in one step
             let q = a.get("search").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
             let entry = crate::agent::format_range_entry();
