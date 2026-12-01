@@ -134,9 +134,10 @@ fn malformed_input_never_panics() {
     assert_eq!(invalid(&mut s, json!({"command": "cell.set", "params": {"cell": "A1"}}), "execute"), "invalid_argument");
     invalid(&mut s, json!({"command": "cell.set", "params": {"cell": 5, "input": "x"}}), "execute");
     assert_eq!(invalid(&mut s, json!({"command": "insert.chart", "params": {"range": "A1", "type": "piechart"}}), "execute"), "invalid_argument");
-    // (item 29.8) a chart of several areas was made from the first area only, without a word: refused, with the way to do it
-    assert_eq!(invalid(&mut s, json!({"command": "insert.chart", "params": {"range": "A1:A9,D1:D9", "type": "line"}}), "execute"), "invalid_argument");
-    assert_eq!(invalid(&mut s, json!({"sheets": [{"name": "S", "rows": [["a", 1, 2], ["b", 3, 4]]}], "charts": [{"sheet": "S", "type": "line", "data": "S!A1:A2,S!C1:C2"}]}), "build_workbook"), "invalid_argument");
+    // (item 29.8.3) a chart of several areas is made as Excel makes it; areas that do not line up are refused, with the way
+    assert_eq!(invalid(&mut s, json!({"command": "insert.chart", "params": {"range": "A1:A9,D2:D5", "type": "line"}}), "execute"), "invalid_argument");
+    let r = call(&mut s, "build_workbook", json!({"sheets": [{"name": "S", "rows": [["k", "a", "b"], ["x", 1, 2], ["y", 3, 4]]}], "charts": [{"sheet": "S", "type": "line", "data": "S!A1:A3,S!C1:C3"}]}));
+    assert_eq!(r["isError"], false, "{r}");
     assert_eq!(invalid(&mut s, json!({"cell": "A1"}), "execute"), "invalid_argument");
     let r = call(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "A1"}, "bogus": 1}));
     assert_eq!(r["isError"], false, "{r}");

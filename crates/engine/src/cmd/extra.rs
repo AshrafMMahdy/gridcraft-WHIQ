@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Select Data…",
             ["Chart Design", "Data"],
             None,
-            "{chart?, range?: \"Sheet1!A1:D7\", byRows?: bool, categories?: \"Sheet1!A2:A7\" (Horizontal (Category) Axis Labels for every series; \"\" clears), removeSeries?: [index…]}",
+            "{chart?, range?: \"Sheet1!A1:D7\" (or areas over the same rows or columns, \"Sheet1!A1:A7,Sheet1!D1:D7\"), byRows?: bool, categories?: \"Sheet1!A2:A7\" (Horizontal (Category) Axis Labels for every series; \"\" clears), removeSeries?: [index…]}",
             has_doc,
             select_data
         ),
@@ -430,20 +430,17 @@ fn select_data(s: &mut Session, p: &Json) -> Result<Json> {
     // A new data range rebuilds the series, as in Excel's Select Data › Chart data range.
     let rebuilt = match str_param(p, "range") {
         Some(range) => {
-            let range = range.trim_start_matches('=');
-            let (sheet_name, body) = split_sheet(range);
+            // (item 29.8.3) one block or several areas, as Excel's Chart data range
+            let (sheet_name, areas) = super::insert::parse_areas("chart.selectData", range)?;
             let src_si = match sheet_name {
                 Some(n) => d.wb.sheet_index(&n).ok_or_else(|| bad("chart.selectData", "no such sheet"))?,
                 None => d.wb.active_sheet,
             };
-            let r = RangeRef::parse(body).ok_or_else(|| bad("chart.selectData", "not a range"))?;
-            if r.count() > 1_000_000 {
-                return Err(bad("chart.selectData", "range too large for a chart"));
-            }
+            let b = super::insert::ChartBlock::from_areas("chart.selectData", areas)?;
             let src = d.wb.sheet(src_si).ok_or(EngineError::NoDocument)?;
-            let by_rows = bool_param(p, "byRows").unwrap_or(r.width() > r.height() + 1);
-            let series = super::insert::series_from_range(src, r, by_rows);
-            Some((series, format!("{}!{}", gridcraft_formula::quote_sheet(&src.name), r.a1()), by_rows))
+            let by_rows = bool_param(p, "byRows").unwrap_or(b.cols.len() > b.rows.len() + 1);
+            let series = super::insert::series_from_block(src, &b, by_rows);
+            Some((series, b.source(&src.name), by_rows))
         }
         None => None,
     };

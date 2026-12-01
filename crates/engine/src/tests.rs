@@ -3473,3 +3473,71 @@ fn a_command_that_fails_half_way_leaves_the_workbook_as_it_was() {
     assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &wb));
 }
 
+
+/// WHIQ (item 29.8.3): a chart from columns apart, as Excel makes one from a selection of several areas: the first area the
+/// categories, each other a series; areas one under another are rows; a series across areas apart is a union reference;
+/// switch row/column and Select Data take the areas too; areas that do not line up are refused.
+#[test]
+fn a_chart_from_areas_apart_is_made_as_excel_makes_it() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Month", "Plan", "Actual", "Forecast"], ["Jan", 1, 2, 3], ["Feb", 4, 5, 6], ["Mar", 7, 8, 9]]}),
+    )
+    .unwrap();
+    s.execute("insert.chart", json!({"range": "A1:A4,C1:C4", "type": "line"})).unwrap();
+    let c = s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    assert_eq!(c.series.len(), 1);
+    assert_eq!(c.series[0].values, "Sheet1!$C$2:$C$4");
+    assert_eq!(c.series[0].categories.as_deref(), Some("Sheet1!$A$2:$A$4"));
+    assert_eq!(c.series[0].name.as_deref(), Some("Sheet1!$C$1"));
+    assert_eq!(c.source.as_deref(), Some("Sheet1!A1:A4,Sheet1!C1:C4"));
+    assert_eq!(c.anchor.cell, gridcraft_core::CellRef::new(0, 4), "to the right of the rightmost area");
+    let d = gridcraft_chart::resolve(&s.doc().unwrap().wb, 0, &c);
+    assert_eq!(d.series[0].values, vec![Some(2.0), Some(5.0), Some(8.0)]);
+    assert_eq!(d.categories, vec!["Jan", "Feb", "Mar"]);
+
+    // switch row/column: the same areas, series in rows — across the columns apart, a union reference
+    s.execute("chart.switchRowColumn", json!({})).unwrap();
+    let c = s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    assert!(c.by_rows);
+    assert_eq!(c.series.len(), 3);
+    assert_eq!(c.series[0].values, "Sheet1!$C$2:$C$2");
+    assert_eq!(c.series[0].name.as_deref(), Some("Sheet1!$A$2"));
+
+    // series in rows over columns apart: each a union of its cells
+    s.execute("chart.selectData", json!({"range": "A1:A2,B1:B2,D1:D2", "byRows": true})).unwrap();
+    let c = s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    assert!(c.by_rows);
+    assert_eq!(c.series.len(), 1);
+    assert_eq!(c.series[0].values, "(Sheet1!$B$2:$B$2,Sheet1!$D$2:$D$2)");
+    let d = gridcraft_chart::resolve(&s.doc().unwrap().wb, 0, &c);
+    assert_eq!(d.series[0].values, vec![Some(1.0), Some(3.0)]);
+    assert_eq!(d.categories, vec!["Plan", "Forecast"]);
+    reopen(&mut s);
+    let after = s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    assert_eq!(after.series[0].values, "(Sheet1!$B$2:$B$2,Sheet1!$D$2:$D$2)", "the union survives the file");
+
+    // rows one under another
+    s.execute("insert.chart", json!({"range": "A1:D1,A3:D3", "type": "column"})).unwrap();
+    let c = s.doc().unwrap().wb.active().unwrap().charts.last().unwrap().clone();
+    assert!(c.by_rows);
+    assert_eq!(c.series.len(), 1);
+    assert_eq!(c.series[0].values, "Sheet1!$B$3:$D$3");
+    assert_eq!(c.series[0].categories.as_deref(), Some("Sheet1!$B$1:$D$1"));
+
+    // the selection's areas
+    s.execute("selection.set", json!({"range": "A1:A4,D1:D4"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.ranges.len(), 2);
+    s.execute("insert.chart", json!({"type": "column"})).unwrap();
+    let c = s.doc().unwrap().wb.active().unwrap().charts.last().unwrap().clone();
+    assert_eq!(c.series[0].values, "Sheet1!$D$2:$D$4");
+
+    // areas that do not line up, or overlap: refused
+    let e = s.execute("insert.chart", json!({"range": "A1:A4,C2:C3", "type": "line"})).unwrap_err().to_string();
+    assert!(e.contains("do not line up"), "{e}");
+    let e = s.execute("insert.chart", json!({"range": "A1:B4,B1:C4", "type": "line"})).unwrap_err().to_string();
+    assert!(e.contains("overlap"), "{e}");
+    let e = s.execute("insert.chart", json!({"range": "Sheet1!A1:A4,Other!C1:C4"})).unwrap_err().to_string();
+    assert!(e.contains("different sheets"), "{e}");
+}

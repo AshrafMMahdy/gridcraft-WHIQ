@@ -63,7 +63,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Chart",
             ["Insert", "Charts"],
             None,
-            "{range?, type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers|lines, title?, xTitle?, yTitle?, y2Title?, series?: [{type?, secondary?, name?, color?}] (by series order; a secondary series makes a dual-axis combo), at?: \"H2\", width?, height?, scatter only: line?: bool, markers?: bool, lineWidth?: pt, color?: \"#RRGGBB\"}",
+            "{range?: one block \"A1:D9\", or areas over the same rows or columns as Excel's selection of several (\"A1:A9,D1:D9\": the first the categories, each other a series), type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers|lines, title?, xTitle?, yTitle?, y2Title?, series?: [{type?, secondary?, name?, color?}] (by series order; a secondary series makes a dual-axis combo), at?: \"H2\", width?, height?, scatter only: line?: bool, markers?: bool, lineWidth?: pt, color?: \"#RRGGBB\"}",
             has_doc,
             insert_chart
         ),
@@ -606,8 +606,98 @@ pub(crate) fn chart_size(cmd: &str, what: &str, v: f64) -> Result<f32> {
     }
 }
 
+/// WHIQ (item 29.8.3): the data of a chart — one block, or several areas as Excel takes a selection of several ("A1:A9,D1:D9"):
+/// over the same rows they are columns side by side, over the same columns rows one under another, read as one block of their
+/// rows and columns (its first column, or row, the categories when it holds labels). Excel needs such a selection to form a
+/// rectangle; areas that do not line up, or overlap, are refused.
+#[derive(Clone, Debug)]
+pub struct ChartBlock {
+    /// The block's rows and columns, in order (sheet indices).
+    pub rows: Vec<u32>,
+    pub cols: Vec<u32>,
+    pub areas: Vec<RangeRef>,
+}
+
+impl ChartBlock {
+    pub fn of(r: RangeRef) -> Self {
+        ChartBlock { rows: (r.start.row..=r.end.row).collect(), cols: (r.start.col..=r.end.col).collect(), areas: vec![r] }
+    }
+
+    pub fn from_areas(cmd: &str, areas: Vec<RangeRef>) -> Result<Self> {
+        let Some(&first) = areas.first() else { return Err(bad(cmd, "no range for the chart")) };
+        if areas.iter().map(RangeRef::count).sum::<u64>() > MAX_CHART_CELLS {
+            return Err(bad(cmd, "range too large for a chart"));
+        }
+        if areas.len() == 1 {
+            return Ok(Self::of(first));
+        }
+        let list = || areas.iter().map(RangeRef::a1).collect::<Vec<_>>().join(",");
+        let (rows, cols): (Vec<u32>, Vec<u32>) = if areas.iter().all(|a| a.start.row == first.start.row && a.end.row == first.end.row) {
+            ((first.start.row..=first.end.row).collect(), areas.iter().flat_map(|a| a.start.col..=a.end.col).collect())
+        } else if areas.iter().all(|a| a.start.col == first.start.col && a.end.col == first.end.col) {
+            (areas.iter().flat_map(|a| a.start.row..=a.end.row).collect(), (first.start.col..=first.end.col).collect())
+        } else {
+            return Err(bad(
+                cmd,
+                format!(
+                    "the areas {} do not line up: give areas over the same rows (columns side by side) or the same columns (rows one under another) — Excel charts a selection of several areas only when they form a rectangle",
+                    list()
+                ),
+            ));
+        };
+        let mut seen = std::collections::HashSet::new();
+        if !rows.iter().all(|r| seen.insert((*r, 0))) || !cols.iter().all(|c| seen.insert((*c, 1))) {
+            return Err(bad(cmd, format!("the areas {} overlap: give each row or column of the chart's data once", list())));
+        }
+        Ok(ChartBlock { rows, cols, areas })
+    }
+
+    /// The block's source reference on `sheet` ("Sheet1!A1:A9,Sheet1!D1:D9").
+    pub fn source(&self, sheet: &str) -> String {
+        let q = gridcraft_formula::quote_sheet(sheet);
+        self.areas.iter().map(|a| format!("{q}!{}", a.a1())).collect::<Vec<_>>().join(",")
+    }
+}
+
+/// WHIQ (item 29.8.3): the areas of `range` (each may name the sheet): the sheet they name (None: none does) and the areas.
+pub(crate) fn parse_areas(cmd: &str, range: &str) -> Result<(Option<String>, Vec<RangeRef>)> {
+    let mut sheet: Option<String> = None;
+    let mut out = Vec::new();
+    for part in super::split_areas(range.trim().trim_start_matches('=')) {
+        let (sh, body) = split_sheet(part.trim());
+        if let Some(sh) = sh {
+            match &sheet {
+                Some(s) if !s.eq_ignore_ascii_case(&sh) => return Err(bad(cmd, "the areas are on different sheets; a chart's data is on one sheet")),
+                _ => sheet = Some(sh),
+            }
+        }
+        out.push(RangeRef::parse(body.trim()).ok_or_else(|| bad(cmd, format!("not a range: `{part}`")))?);
+    }
+    Ok((sheet, out))
+}
+
+/// The data a chart is inserted on: `range` (one block or several areas), else the selection (its areas), else the block
+/// around the active cell.
+fn chart_block(s: &Session, p: &Json) -> Result<ChartBlock> {
+    if let Some(r) = str_param(p, "range") {
+        let (_, areas) = parse_areas("insert.chart", r)?;
+        return ChartBlock::from_areas("insert.chart", areas);
+    }
+    let ranges = &s.doc()?.selection.ranges;
+    if ranges.len() > 1 {
+        return ChartBlock::from_areas("insert.chart", ranges.clone());
+    }
+    ChartBlock::from_areas("insert.chart", vec![block(s, p)?])
+}
+
 /// Builds series from a block: first row/column as names/categories when they're text.
 pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> {
+    series_from_block(sh, &ChartBlock::of(r), by_rows)
+}
+
+/// [`series_from_range`] on a [`ChartBlock`]: a series over areas apart refers to each of its runs of cells, as Excel's union
+/// reference does ("(Sheet1!$B$2,Sheet1!$D$2)").
+pub fn series_from_block(sh: &Sheet, b: &ChartBlock, by_rows: bool) -> Vec<Series> {
     let q = gridcraft_formula::quote_sheet(&sh.name);
     let abs = |r: RangeRef| {
         format!(
@@ -619,24 +709,51 @@ pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> 
         )
     };
     let abs1 = |c: CellRef| format!("{q}!${}${}", gridcraft_core::col_to_letters(c.col), c.row + 1);
+    // the cells of `rows` × `cols` (one row or one column of the block), runs of neighbours as ranges
+    let refer = |rows: &[u32], cols: &[u32]| -> String {
+        let (along, fixed, vertical) = if cols.len() == 1 { (rows, cols[0], true) } else { (cols, rows[0], false) };
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for &i in along {
+            match runs.last_mut() {
+                Some(r) if i == r.1 + 1 => r.1 = i,
+                _ => runs.push((i, i)),
+            }
+        }
+        let parts: Vec<String> = runs
+            .iter()
+            .map(|&(a, z)| {
+                if vertical {
+                    abs(RangeRef::new(CellRef::new(a, fixed), CellRef::new(z, fixed)))
+                } else {
+                    abs(RangeRef::new(CellRef::new(fixed, a), CellRef::new(fixed, z)))
+                }
+            })
+            .collect();
+        if parts.len() == 1 { parts.concat() } else { format!("({})", parts.join(",")) }
+    };
+    let (Some(&r0), Some(&c0)) = (b.rows.first(), b.cols.first()) else { return Vec::new() };
     let is_text = |c: CellRef| sh.value(c).is_text() || sh.value(c).is_empty();
-    let header_row = r.height() > 1
-        && (r.start.col..=r.end.col).any(|c| sh.value(CellRef::new(r.start.row, c)).is_text())
-        && (r.start.col..=r.end.col).filter(|c| *c != r.start.col).all(|c| is_text(CellRef::new(r.start.row, c)));
+    let (h, w) = (b.rows.len(), b.cols.len());
+    let header_row = h > 1
+        && b.cols.iter().any(|&c| sh.value(CellRef::new(r0, c)).is_text())
+        && b.cols.iter().skip(1).all(|&c| is_text(CellRef::new(r0, c)));
     // A blank top-left cell above a header row marks the first column as the category labels even
     // when it holds numbers (years, X values), the usual spreadsheet convention, so it isn't
     // plotted as a series of its own (#287).
-    let blank_corner = header_row && sh.value(r.start).is_empty();
-    let label_col =
-        r.width() > 1 && (blank_corner || (r.start.row + header_row as u32..=r.end.row).all(|row| is_text(CellRef::new(row, r.start.col))));
-    let data = RangeRef::new(CellRef::new(r.start.row + header_row as u32, r.start.col + label_col as u32), r.end);
+    let blank_corner = header_row && sh.value(CellRef::new(r0, c0)).is_empty();
+    let label_col = w > 1 && (blank_corner || b.rows.iter().skip(header_row as usize).all(|&row| is_text(CellRef::new(row, c0))));
+    let drows = &b.rows[header_row as usize..];
+    let dcols = &b.cols[label_col as usize..];
+    if drows.is_empty() || dcols.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     if !by_rows {
-        for c in data.start.col..=data.end.col {
+        for &c in dcols {
             out.push(Series {
-                name: header_row.then(|| abs1(CellRef::new(r.start.row, c))),
-                categories: label_col.then(|| abs(RangeRef::new(CellRef::new(data.start.row, r.start.col), CellRef::new(data.end.row, r.start.col)))),
-                values: abs(RangeRef::new(CellRef::new(data.start.row, c), CellRef::new(data.end.row, c))),
+                name: header_row.then(|| abs1(CellRef::new(r0, c))),
+                categories: label_col.then(|| refer(drows, &[c0])),
+                values: refer(drows, &[c]),
                 bubble_sizes: None,
                 color: None,
                 secondary: false,
@@ -649,12 +766,11 @@ pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> 
             });
         }
     } else {
-        for row in data.start.row..=data.end.row {
+        for &row in drows {
             out.push(Series {
-                name: label_col.then(|| abs1(CellRef::new(row, r.start.col))),
-                categories: header_row
-                    .then(|| abs(RangeRef::new(CellRef::new(r.start.row, data.start.col), CellRef::new(r.start.row, data.end.col)))),
-                values: abs(RangeRef::new(CellRef::new(row, data.start.col), CellRef::new(row, data.end.col))),
+                name: label_col.then(|| abs1(CellRef::new(row, c0))),
+                categories: header_row.then(|| refer(&[r0], dcols)),
+                values: refer(&[row], dcols),
                 bubble_sizes: None,
                 color: None,
                 secondary: false,
@@ -691,23 +807,27 @@ const MAX_CHART_CELLS: u64 = 1_000_000;
 /// without labels → scatter; one short series → column, pie, bar; long series → line; several
 /// series → clustered and stacked columns and bars, line.
 pub fn recommend_charts(s: &Session, p: &Json) -> Result<Vec<(&'static str, &'static str, &'static str)>> {
-    let r = block(s, p)?;
-    if r.count() > MAX_CHART_CELLS {
-        return Err(bad("insert.chart", "range too large for a chart"));
-    }
+    let b = chart_block(s, p)?;
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
-    let by_rows = r.width() > r.height() + 1;
-    let series = series_from_range(sh, r, by_rows);
-    let ranges: Vec<RangeRef> = series
-        .iter()
-        .filter_map(|x| match gridcraft_formula::parse(&x.values) {
-            Ok(gridcraft_formula::Expr::Ref(rf)) => Some(rf.range()),
-            _ => None,
-        })
-        .collect();
-    let points = ranges.first().map_or(0, RangeRef::count);
+    let by_rows = b.cols.len() > b.rows.len() + 1;
+    let series = series_from_block(sh, &b, by_rows);
+    // (item 29.8.3) a series over areas apart is a union of references
+    let refs = |f: &str| -> Vec<RangeRef> {
+        let mut v = Vec::new();
+        if let Ok(e) = gridcraft_formula::parse(f) {
+            e.walk(&mut |n| {
+                if let gridcraft_formula::Expr::Ref(rf) = n {
+                    v.push(rf.range());
+                }
+            });
+        }
+        v
+    };
+    let per: Vec<Vec<RangeRef>> = series.iter().map(|x| refs(&x.values)).collect();
+    let points: u64 = per.first().map_or(0, |v| v.iter().map(RangeRef::count).sum());
+    let ranges: Vec<RangeRef> = per.into_iter().flatten().collect();
     let (mut any_number, mut non_negative) = (false, true);
     for n in ranges.iter().flat_map(|rr| rr.iter()).filter_map(|c| sh.value(c).as_f64()) {
         any_number = true;
@@ -751,10 +871,8 @@ pub fn recommend_charts(s: &Session, p: &Json) -> Result<Vec<(&'static str, &'st
 /// The chart `insert.chart` would insert for these params, without inserting it: the sheet it
 /// goes on and the chart (previews in the Recommended Charts dialog).
 pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
-    let r = block(s, p)?;
-    if r.count() > MAX_CHART_CELLS {
-        return Err(bad("insert.chart", "range too large for a chart"));
-    }
+    // (item 29.8.3) one block or several areas, as Excel
+    let b = chart_block(s, p)?;
     let mut t = str_param(p, "type").unwrap_or("column").to_string();
     let mut sub = str_param(p, "subtype").unwrap_or("").to_string();
     if t == "auto" {
@@ -766,17 +884,19 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     // Excel plots series by the longer dimension (more rows → series in columns).
-    let data_h = r.height();
-    let data_w = r.width();
+    let data_h = b.rows.len();
+    let data_w = b.cols.len();
     let by_rows = data_w > data_h + 1;
     let kind = chart_kind(&t, &sub)?;
-    let mut series = series_from_range(sh, r, by_rows);
+    let mut series = series_from_block(sh, &b, by_rows);
     if series.is_empty() {
         return Err(EngineError::Other("Select data for the chart first.".into()));
     }
     scatter_x_from_first(kind, &mut series);
     let id = d.wb.next_object_id();
-    let at = cell_param_on(s, p, "at", sheet)?.unwrap_or_else(|| CellRef::new(r.start.row, r.end.col + 2));
+    // to the right of the rightmost area
+    let (top, right) = (b.areas.iter().map(|a| a.start.row).min().unwrap_or(0), b.areas.iter().map(|a| a.end.col).max().unwrap_or(0));
+    let at = cell_param_on(s, p, "at", sheet)?.unwrap_or_else(|| CellRef::new(top, right + 2));
     let title = str_param(p, "title").map(str::to_string).or_else(|| {
         if series.len() == 1 {
             series[0].name.as_ref().map(|n| gridcraft_calc::evaluate(&d.wb, sheet, at, n).display())
@@ -804,7 +924,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         x_title: None,
         y_title: None,
         y2_title: None,
-        source: Some(format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), r.a1())),
+        source: Some(b.source(&sh.name)),
         by_rows,
         pivot: None,
     };
@@ -1060,21 +1180,21 @@ fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
         let Some(c) = sh.charts.get(ci) else { return Ok(Json::Null) };
         // Charts read from a file have no source range: take the block their series span.
         let Some((src, by_rows)) = c.source.clone().map(|s| (s, c.by_rows)).or_else(|| series_block(&c.series)) else { return Ok(Json::Null) };
-        let (sheet_name, body) = split_sheet(&src);
+        // (item 29.8.3) the source may be several areas
+        let Ok((sheet_name, mut areas)) = parse_areas("chart.switchRowColumn", &src) else { return Ok(Json::Null) };
         let src_sheet = sheet_name.and_then(|n| cx.wb.sheet_index(&n)).unwrap_or(si);
-        let Some(mut r) = RangeRef::parse(body) else { return Ok(Json::Null) };
         let Some(ssh) = cx.wb.sheet(src_sheet) else { return Ok(Json::Null) };
         // Whole-column/row references (common in files) span a million cells: clip the block's
         // far edges to the cells in use, then refuse anything still too large to chart.
         if let Some(used) = ssh.used_range() {
-            r.end.row = r.end.row.min(used.end.row).max(r.start.row);
-            r.end.col = r.end.col.min(used.end.col).max(r.start.col);
+            for r in &mut areas {
+                r.end.row = r.end.row.min(used.end.row).max(r.start.row);
+                r.end.col = r.end.col.min(used.end.col).max(r.start.col);
+            }
         }
-        if r.count() > MAX_CHART_CELLS {
-            return Err(bad("chart.switchRowColumn", "range too large for a chart"));
-        }
+        let b = ChartBlock::from_areas("chart.switchRowColumn", areas)?;
         let by_rows = !by_rows;
-        let series = series_from_range(ssh, r, by_rows);
+        let series = series_from_block(ssh, &b, by_rows);
         if let Some(c) = cx.sheet_mut(si)?.charts.get_mut(ci) {
             c.source.get_or_insert(src);
             c.by_rows = by_rows;

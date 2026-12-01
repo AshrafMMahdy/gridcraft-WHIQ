@@ -872,6 +872,12 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
     let sheet_name = wb.sheet(pivot_sheet).map(|s| s.name.clone()).unwrap_or_default();
     let slicer_filters = slicer_filters(wb, &sheet_name, &pt.name);
     let mut filters = filters;
+    // (item 29.8.1) and so do the hidden items of a field in no area, as in Excel (a field in an area filters there)
+    for f in pt.hidden_items.iter().filter(|f| axis_group(&f.source_col).is_none() && !pt.filters.iter().any(|x| x.source_col.eq_ignore_ascii_case(&f.source_col))) {
+        if let Some(c) = src.col(&f.source_col) {
+            filters.push((c, f, PivotDateGroup::None, false));
+        }
+    }
     for f in &slicer_filters {
         if let Some(c) = src.col(&f.source_col) {
             let g = axis_group(&f.source_col).unwrap_or_default();

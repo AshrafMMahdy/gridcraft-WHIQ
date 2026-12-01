@@ -795,15 +795,9 @@ fn add_chart(s: &mut Session, c: &Json, sheet: &str, block: Option<RangeRef>, ha
                 Some(d) => d.to_string(),
                 None => block.map(|b| b.a1()).ok_or_else(|| bad("chart", "give `data` (a range) or `series`"))?,
             };
-            // (WHIQ item 29.8) a range of several areas ("A1:A9,D1:D9") was charted from its first area only, without a word
-            let mut quoted = false;
-            if data.chars().any(|ch| {
-                quoted ^= ch == '\'';
-                ch == ',' && !quoted
-            }) {
-                return Err(bad("chart", format!("`data` \"{data}\" names several areas; a chart's data is one block — for columns apart give `series` [{{values, categories}}]")));
-            }
-            let mut p = json!({"range": format!("{}{}", q(sheet), split_sheet(&data).1), "type": "column"});
+            // (WHIQ item 29.8.3) one block or several areas ("A1:A9,D1:D9"), as Excel: each area on this sheet
+            let range = super::split_areas(&data).iter().map(|a| format!("{}{}", q(sheet), split_sheet(a.trim()).1)).collect::<Vec<_>>().join(",");
+            let mut p = json!({"range": range, "type": "column"});
             if let Some(at) = str_param(c, "at") {
                 p["at"] = json!(at);
             }

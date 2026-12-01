@@ -1130,7 +1130,7 @@ listed with the desktop app only, as before.
 - **Found by the before/after jobs of item 29.8, fixed:**
   - insert.chart (and build_workbook's `charts[].data`) given a range of several areas ("A1:A9,D1:D9") charted the first area only,
     without a word: refused, naming the way (one block, or chart.setSeries for columns apart). Excel's chart from separate columns is
-    the platform's ledger point 29.8.3.
+    the platform's ledger point 29.8.3 — done, below: such a range is now charted as Excel charts it.
   - A filter set on a table's cells (data.filterBy) was saved with its rows hidden and no filter: the model keeps it as the sheet's
     filter, which is never written over a table; its criteria now go in the table's own `autoFilter`, as Excel keeps them.
   - A batch warned "named no sheet" for a workbook-wide operation (edit.replace, a defined name whose refersTo names its sheet): only
@@ -1179,3 +1179,30 @@ listed with the desktop app only, as before.
   file). It is known by its effect: the call touched no workbook.
 - Tests: `tests::a_command_that_reads_answers_as_the_read_tool_did`, `tests::answers_say_which_documents_a_call_touched`, `roundtrip::tests::what_a_save_writes_otherwise_is_not_a_loss`,
   contract `open_says_what_a_save_would_drop`; every earlier test rewritten to the tools and commands above, its assertions kept.
+
+## Items 29.8.1 and 29.8.3: pivot options kept, charts from areas apart (2026-12-01)
+
+- **29.8.1 — a pivot table's Excel 2010 options and the hidden items of a field in no area** were dropped by a save (`open` named
+  both in `would_drop`). The `x14:pivotTableDefinition` extension's attributes (the ten of MS-XLSX's CT_PivotTableDefinition:
+  hideValuesRow, fillDownLabelsDefault, visualTotalsForSets, calculatedMembersInFilters, altText, altTextSummary, enableEdit,
+  autoApply, allocationMethod, weightExpression) are kept on the pivot (`x14_options`) and written back; its child elements (what-if
+  edits, Excel 2010 conditional formats) are not, and the read warns so. GridCraft's own drawing of the pivot does not apply
+  hideValuesRow (Excel's "Show the Values row"; Microsoft documents it only as the header row that labels several value fields);
+  Excel redraws the pivot on open. A field in no area with hidden items (`h="1"`) filters the pivot's records, as in Excel: kept
+  (`hidden_items`), applied by the compute, shown by `pivot.get` (`hiddenItems`), changed by `pivot.filter` (null removes it), moved
+  into the report filter when the field is added there, and handed to a slicer connected on that field (the slicer owns it).
+  A grouped field's hidden items in no area are not kept (a warning says so).
+- **29.8.3 — a chart from areas apart**, as Excel makes one from a selection of several ("A1:A9,D1:D9"): insert.chart,
+  insert.chartRecommendations, chart.selectData, chart.switchRowColumn and build_workbook's `charts[].data` take one block or areas
+  over the same rows (columns side by side) or the same columns (rows one under another), read as one block of their rows and
+  columns — its first column (or row) the categories when it holds labels, each other a series, series in rows when it is wider
+  than tall, as for one block. A series across areas apart is Excel's union reference ("(Sheet1!$B$2:$B$2,Sheet1!$D$2:$D$2)").
+  The chart's source is the areas; it is placed right of the rightmost area. With no `range`, the selection's areas are charted.
+  Areas that do not line up, overlap or are on different sheets are refused in words (Excel charts a selection of several areas
+  only when it forms a rectangle). Before, such a range was refused (29.8), and before that charted from its first area only.
+  - Found on the way, fixed: a range whose areas each name the sheet ("S!A1:A9,S!D1:D9") was read as a sheet named "S!A1:A9,S"
+    by every command (`target_sheet`, `target_ranges`): each area's sheet is its own now; a comma inside a quoted sheet name is
+    the name's.
+- Tests: xlsx `pivot_tests` (two literals), mcp `tests_v076::a_pivot_keeps_its_2010_options_and_the_hidden_items_of_a_field_in_no_area`,
+  engine `tests::a_chart_from_areas_apart_is_made_as_excel_makes_it`, mcp `tests` (areas that do not line up refused; build_workbook
+  charts areas apart).

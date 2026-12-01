@@ -444,6 +444,16 @@ fn add_to_area(
         return Err(other("A calculated field can only be placed in the Values area."));
     }
     let field = canonical_any(cmd, pt, src, field)?;
+    // (item 29.8.1) a field in no area whose items are hidden takes them into the area it is put in (as Excel keeps a field's
+    // hidden items); in Values they stay where they are, filtering the records
+    if area != "values"
+        && let Some(i) = pt.hidden_items.iter().position(|f| f.source_col.eq_ignore_ascii_case(&field))
+    {
+        let h = pt.hidden_items.remove(i);
+        if !pt.filters.iter().any(|f| f.source_col.eq_ignore_ascii_case(&field)) {
+            pt.filters.push(h);
+        }
+    }
     match area {
         "rows" | "columns" => {
             if pt.rows.len() + pt.columns.len() >= pv::MAX_AXIS_FIELDS && !in_axes(pt, &field) {
@@ -748,6 +758,8 @@ fn pivot_json(wb: &Workbook, si: usize, pt: &PivotTable) -> Json {
         "columns": pt.columns.iter().map(|f| json!({"field": f.source_col, "sort": sort_name(f.sort), "group": group_name(f.date_group), "collapsed": f.collapsed_items})).collect::<Vec<_>>(),
         "values": pt.values.iter().map(|v| json!({"field": v.source_col, "func": func_name(v.func), "name": v.name, "showAs": show_as_name(v.show_as), "numberFormat": v.number_format})).collect::<Vec<_>>(),
         "filters": pt.filters.iter().map(|f| json!({"field": f.source_col, "selected": f.selected, "report": !in_axes(pt, &f.source_col)})).collect::<Vec<_>>(),
+        // (item 29.8.1) fields in no area whose items are hidden: they filter the records (pivot.filter changes them, null clears)
+        "hiddenItems": pt.hidden_items.iter().map(|f| json!({"field": f.source_col, "selected": f.selected})).collect::<Vec<_>>(),
         "layout": layout_name(pt.layout),
         "grandTotalsRows": pt.grand_totals_rows,
         "grandTotalsCols": pt.grand_totals_cols,
@@ -1108,6 +1120,17 @@ fn filter(s: &mut Session, p: &Json) -> Result<Json> {
     };
     update(s, p, |pt, src, _| {
         let field = canonical(C, src, &field)?;
+        // (item 29.8.1) a field in no area whose items are hidden is filtered in place (it does not become a report filter);
+        // null shows every item again
+        if let Some(h) = pt.hidden_items.iter().position(|f| f.source_col.eq_ignore_ascii_case(&field)) {
+            match selected {
+                Some(sel) => pt.hidden_items[h].selected = Some(sel),
+                None => {
+                    pt.hidden_items.remove(h);
+                }
+            }
+            return Ok(json!({"field": field, "in_layout": false}));
+        }
         let i = pt.filters.iter().position(|f| f.source_col.eq_ignore_ascii_case(&field));
         match (i, selected) {
             (Some(i), None) => {
@@ -1348,6 +1371,7 @@ fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         }
         pt.values.retain(|f| keep(&f.source_col, &mut dropped));
         pt.filters.retain(|f| keep(&f.source_col, &mut dropped));
+        pt.hidden_items.retain(|f| keep(&f.source_col, &mut dropped));
         Ok(json!({"source": source, "dropped": dropped}))
     })
 }

@@ -301,14 +301,34 @@ pub(crate) fn ok() -> Result<Json> {
 /// areas.
 pub(crate) fn target_ranges(s: &Session, p: &Json) -> Result<Vec<RangeRef>> {
     if let Some(r) = str_param(p, "range").or_else(|| str_param(p, "cell")) {
-        let (_, body) = split_sheet(r);
         let mut out = Vec::new();
-        for part in body.split(',') {
-            out.push(RangeRef::parse(part).ok_or_else(|| bad("range", format!("not a range: `{part}`")))?);
+        // (item 29.8.3) each area may name the sheet ("S!A1:A9,S!D1:D9"); a comma inside a quoted sheet name is the name's
+        for part in split_areas(r) {
+            let (_, body) = split_sheet(part.trim());
+            out.push(RangeRef::parse(body.trim()).ok_or_else(|| bad("range", format!("not a range: `{part}`")))?);
         }
         return Ok(out);
     }
     Ok(s.doc()?.selection.ranges.clone())
+}
+
+/// WHIQ (item 29.8.3): the areas of a reference ("A1:A9,'My, Sheet'!D1:D9" is two): split at the commas outside a quoted sheet
+/// name.
+pub(crate) fn split_areas(r: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut quoted, mut from) = (false, 0);
+    for (i, ch) in r.char_indices() {
+        match ch {
+            '\'' => quoted = !quoted,
+            ',' if !quoted => {
+                out.push(&r[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&r[from..]);
+    out
 }
 
 pub(crate) fn target_range(s: &Session, p: &Json) -> Result<RangeRef> {
@@ -326,8 +346,9 @@ pub(crate) fn target_sheet(s: &Session, p: &Json) -> Result<usize> {
             return d.wb.sheet_index(n).ok_or_else(|| bad("sheet", format!("no sheet named `{n}`")));
         }
     }
+    // (item 29.8.3) the sheet the first area names: "S!A1:A9,S!D1:D9" was read as a sheet named "S!A1:A9,S"
     if let Some(r) = str_param(p, "range").or_else(|| str_param(p, "cell"))
-        && let (Some(sh), _) = split_sheet(r)
+        && let (Some(sh), _) = split_sheet(split_areas(r).first().copied().unwrap_or(r).trim())
     {
         return d.wb.sheet_index(&sh).ok_or_else(|| bad("range", format!("no sheet named `{sh}`")));
     }

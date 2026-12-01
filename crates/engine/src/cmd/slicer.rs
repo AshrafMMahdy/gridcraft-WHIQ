@@ -200,20 +200,35 @@ fn insert_pivot_slicer(s: &mut Session, p: &Json, sheet: usize, links: Vec<Strin
     };
     let (columns, width, height) = slicer_size(p)?;
     let id = d.wb.next_object_id();
+    // (item 29.8.1) a field in no area whose items are hidden: the slicer starts from them (it shows what the PivotTable shows)
+    let selected = pt.hidden_items.iter().find(|f| f.source_col.eq_ignore_ascii_case(&column)).and_then(|f| f.selected.clone());
     let slicer = Slicer {
         id,
         table: String::new(),
         column: column.clone(),
-        caption: column,
+        caption: column.clone(),
         anchor: Anchor { cell: at, dx: 4.0, dy: 4.0, width, height, mode: AnchorMode::MoveOnly },
-        selected: None,
+        selected,
         columns,
-        pivots: links,
+        pivots: links.clone(),
     };
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.slicers.push(slicer);
+        hand_to_slicer(&mut cx.wb, &links, &column);
         Ok(json!({"slicer": id}))
     })
+}
+
+/// (item 29.8.1) The PivotTables a slicer filters: the slicer owns its field's filter there, so the hidden items the field had
+/// in no area go (the slicer's selection is the filter now).
+fn hand_to_slicer(wb: &mut Workbook, links: &[String], column: &str) {
+    for l in links {
+        if let Some((si, pi)) = crate::pivot::find_linked(wb, l)
+            && let Some(pt) = wb.sheet_mut(si).and_then(|sh| sh.pivots.get_mut(pi))
+        {
+            pt.hidden_items.retain(|f| !f.source_col.eq_ignore_ascii_case(column));
+        }
+    }
 }
 
 fn slicer_connections(s: &mut Session, p: &Json) -> Result<Json> {
@@ -229,9 +244,12 @@ fn slicer_connections(s: &mut Session, p: &Json) -> Result<Json> {
     }
     edit(s, |cx| {
         let old = cx.wb.sheet(sheet).and_then(|sh| sh.slicers.get(idx)).map(|sl| sl.pivots.clone()).unwrap_or_default();
+        let mut column = String::new();
         if let Some(sl) = cx.sheet_mut(sheet)?.slicers.get_mut(idx) {
             sl.pivots = links.clone();
+            column = sl.column.clone();
         }
+        hand_to_slicer(&mut cx.wb, &links, &column);
         let mut all = old;
         all.extend(links.iter().cloned());
         refresh_connected(&mut cx.wb, &all);

@@ -43,6 +43,21 @@ const EXT_X14_DATA_FIELD: &str = "{E15A36E0-9728-4e99-A89B-3F7291B0FE68}";
 const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 /// The `x14:pivotCacheDefinition` extension (the id slicer caches refer to).
 const EXT_X14_CACHE: &str = "{725AE2AE-9491-48be-B2B4-4EB974FC3084}";
+/// The extension of a PivotTable that carries Excel 2010's options (`x14:pivotTableDefinition`).
+const EXT_X14_PIVOT_TABLE: &str = "{962EF5D1-5CA2-4c93-8EF4-DBF5C05439D2}";
+/// Its attributes (MS-XLSX CT_PivotTableDefinition); anything else on the element (another namespace's) is not written back.
+const X14_PIVOT_OPTIONS: &[&str] = &[
+    "fillDownLabelsDefault",
+    "visualTotalsForSets",
+    "calculatedMembersInFilters",
+    "altText",
+    "altTextSummary",
+    "enableEdit",
+    "autoApply",
+    "allocationMethod",
+    "weightExpression",
+    "hideValuesRow",
+];
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -651,8 +666,12 @@ fn build_cache(wb: &Workbook, pts: &[&PivotTable], pivot_sheet: usize, slicer_fi
             f.itemized = true;
         }
     }
-    // Page fields (filters not on an axis) and slicer fields need items too.
-    for name in pts.iter().flat_map(|p| p.filters.iter().map(|f| &f.source_col)).chain(slicer_fields.iter()) {
+    // Page fields (filters not on an axis), slicer fields and fields in no area with hidden items (item 29.8.1) need items too.
+    for name in pts
+        .iter()
+        .flat_map(|p| p.filters.iter().chain(p.hidden_items.iter()).map(|f| &f.source_col))
+        .chain(slicer_fields.iter())
+    {
         if let Some(i) = find(&fields, name)
             && let Some(cf) = fields.get_mut(i)
             && cf.group.is_none()
@@ -903,6 +922,19 @@ fn table_xml(
             }
         }
     }
+    // WHIQ (item 29.8.1): the hidden items of a field in no area, on its pivotField as read (they filter the records)
+    let mut off_layout: Vec<usize> = Vec::new();
+    for f in &pt.hidden_items {
+        if pt.rows.iter().chain(pt.columns.iter()).any(|a| same(&a.source_col, &f.source_col)) {
+            continue;
+        }
+        if let Some(i) = find_db(&f.source_col)
+            && !hidden.contains_key(&i)
+        {
+            hidden.insert(i, f);
+            off_layout.push(i);
+        }
+    }
     let find_calc = |name: &str| c.fields.iter().position(|f| f.formula.is_some() && same(&f.name, name));
     let vals: Vec<(usize, &PivotValue)> =
         pt.values.iter().filter_map(|v| find_db(&v.source_col).or_else(|| find_calc(&v.source_col)).map(|i| (i, v))).collect();
@@ -1029,7 +1061,7 @@ fn table_xml(
         if !pt.subtotals_top {
             s.push_str(" subtotalTop=\"0\"");
         }
-        if axis.is_some() || slicer_on.iter().any(|(j, _)| *j == i) {
+        if axis.is_some() || slicer_on.iter().any(|(j, _)| *j == i) || off_layout.contains(&i) {
             let collapsed: &[String] = axis_field(i).map(|f| f.collapsed_items.as_slice()).unwrap_or(&[]);
             let count = labels.len() + usize::from(pt.subtotals);
             let _ = write!(s, "><items count=\"{count}\">");
@@ -1122,6 +1154,14 @@ fn table_xml(
         let _ = write!(s, " name=\"{}\"", esc_attr(&pt.style));
     }
     s.push_str(" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/>");
+    // WHIQ (item 29.8.1): Excel 2010's options, as read (hideValuesRow, …)
+    if !pt.x14_options.is_empty() {
+        let _ = write!(s, "<extLst><ext uri=\"{EXT_X14_PIVOT_TABLE}\" xmlns:x14=\"{NS_X14}\"><x14:pivotTableDefinition");
+        for (k, v) in &pt.x14_options {
+            let _ = write!(s, " {}=\"{}\"", k, esc_attr(v));
+        }
+        s.push_str("/></ext></extLst>");
+    }
     s.push_str("</pivotTableDefinition>");
     s
 }
@@ -1522,6 +1562,47 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
             let formula = formula.trim();
             let formula = if formula.starts_with('=') { formula.to_string() } else { format!("={formula}") };
             pt.calculated_fields.push(PivotCalcField { name: f.name.clone(), formula });
+        }
+    }
+
+    // WHIQ (item 29.8.1): a field in no area whose items are hidden — Excel keeps them, and they filter the records (a slicer's
+    // selection on a field outside the layout is kept this way too; resolve() hands such a field to its slicer).
+    let placed: Vec<usize> = row_x
+        .iter()
+        .chain(col_x.iter())
+        .copied()
+        .chain(pages.iter().filter_map(|p| p.attr_i64("fld")))
+        .filter(|i| *i >= 0)
+        .map(|i| i as usize)
+        .collect();
+    for (i, e) in pfs.iter().enumerate() {
+        let items = items_of(e);
+        if placed.contains(&i) || !items.iter().any(|it| it.flag("h", false)) {
+            continue;
+        }
+        let Some((name, group)) = field_ref(cx, cache, i) else { continue };
+        if group != PivotDateGroup::None {
+            cx.warn(format!("PivotTable \"{}\": the hidden items of the grouped field \"{name}\" (in no area) are not kept", pt.name));
+            continue;
+        }
+        let labels = cache.fields.get(i).map(|f| f.labels().to_vec()).unwrap_or_default();
+        let shown: Vec<String> =
+            items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| it.attr_u32("x").and_then(|k| labels.get(k as usize)).cloned()).collect();
+        if !pt.hidden_items.iter().any(|f| same(&f.source_col, &name)) {
+            pt.hidden_items.push(PivotFilter { source_col: name, selected: Some(shown) });
+        }
+    }
+    // WHIQ (item 29.8.1): Excel 2010's options of the PivotTable (hideValuesRow, …), attribute by attribute.
+    if let Some(x14) = x
+        .child("extLst")
+        .into_iter()
+        .flat_map(|l| l.kids("ext"))
+        .find(|e| e.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(EXT_X14_PIVOT_TABLE)))
+        .and_then(|e| e.child("pivotTableDefinition"))
+    {
+        pt.x14_options = x14.attrs.iter().filter(|(k, _)| X14_PIVOT_OPTIONS.contains(&k.as_str())).cloned().collect();
+        if !x14.children.is_empty() {
+            cx.warn(format!("PivotTable \"{}\": its Excel 2010 conditional formats and what-if edits are not kept", pt.name));
         }
     }
 

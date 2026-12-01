@@ -332,20 +332,6 @@ pub fn with_extras(list: &mut serde_json::Value) {
     }
 }
 
-/// How many areas a reference names: "A1:A9,D1:D9" is two (a comma inside a quoted sheet name is the name's).
-fn areas(r: &str) -> usize {
-    let mut n = usize::from(!r.trim().is_empty());
-    let mut quoted = false;
-    for ch in r.chars() {
-        match ch {
-            '\'' => quoted = !quoted,
-            ',' if !quoted => n += 1,
-            _ => {}
-        }
-    }
-    n
-}
-
 /// The chart types insert.chart takes (the engine's, by these names).
 const CHART_TYPES: &[&str] = &[
     "column",
@@ -415,12 +401,6 @@ pub fn route(
             run(b, "formulas.functions", Value::Object(q)).map(|v| crate::whiq::paged(v, &a)).map_err(|e| classify(b, e))
         }
         // a scatter chart is drawn with straight lines unless `line: false` (or subtype lines)
-        "insert.chart" if areas(a.get("range").and_then(Value::as_str).unwrap_or("")) > 1 => Err(err(
-            "invalid_argument",
-            format!("insert.chart: `range` names {} areas; a chart is made from one block (the engine charted only the first area)", areas(a.get("range").and_then(Value::as_str).unwrap_or(""))),
-            "insert the chart on one block (A1:D9, the categories in its first column), or on the first area and give each other column \
-             with chart.setSeries {chart, series: n, values, categories}",
-        )),
         "insert.chart" => {
             let mut q = p.clone();
             // a chart type in any case ("Column"), as the tool insert_chart read it

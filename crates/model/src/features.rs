@@ -1046,6 +1046,15 @@ pub struct PivotTable {
     /// cache per PivotTable duplicated the cache Excel wrote once). `None`: its own cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_group: Option<u32>,
+    /// WHIQ (item 29.8.1): fields in no area whose items are hidden (`selected`: the items shown). Excel keeps them on the field
+    /// and they filter the records, as a slicer's selection does (a slicer keeps its own selection the same way); they are not
+    /// report filters and draw nothing. A field put in an area takes its hidden items with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_items: Vec<PivotFilter>,
+    /// WHIQ (item 29.8.1): Excel 2010's options of the PivotTable (`x14:pivotTableDefinition`: hideValuesRow, fillDownLabelsDefault,
+    /// altText, …), attribute by attribute as the file had them, written back as read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x14_options: Vec<(String, String)>,
 }
 
 /// A calculated field: a formula over other fields (`=Sales*0.1`, `='Unit Price'*Units`). As in
@@ -1081,6 +1090,8 @@ impl Default for PivotTable {
             values_on_rows: false,
             values_position: None,
             cache_group: None,
+            hidden_items: vec![],
+            x14_options: vec![],
         }
     }
 }

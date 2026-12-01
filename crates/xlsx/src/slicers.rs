@@ -533,6 +533,8 @@ pub fn resolve(cx: &mut Ctx<'_>, wb_xml: &El, wb_rels: &[Rel], wb: &mut Workbook
                         if on_axis {
                             pt.filters.retain(|f| !f.source_col.eq_ignore_ascii_case(source));
                         }
+                        // (item 29.8.1) nor do the hidden items of a field outside the layout
+                        pt.hidden_items.retain(|f| !f.source_col.eq_ignore_ascii_case(source));
                     }
                 }
                 Slicer { id, table: String::new(), column: source.clone(), caption: p.caption, anchor, selected, columns: p.columns, pivots: links }

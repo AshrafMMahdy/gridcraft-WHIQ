@@ -117,6 +117,8 @@ fn workbook() -> Workbook {
         values_on_rows: false,
         values_position: None,
         cache_group: None,
+        hidden_items: vec![],
+        x14_options: vec![],
     };
     // Pivot 2: table source, date grouping on two levels, show-values-as, multi-select page
     // filter and a hidden-items filter on a column field.
@@ -177,6 +179,8 @@ fn workbook() -> Workbook {
         values_on_rows: false,
         values_position: None,
         cache_group: None,
+        hidden_items: vec![],
+        x14_options: vec![],
     };
     // Pivot 3: defaults, defined-name source, compact.
     let p3 = PivotTable {

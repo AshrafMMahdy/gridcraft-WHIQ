@@ -564,3 +564,41 @@ fn save_prints_the_sheet_asked_and_writes_tsv() {
     assert!(!dir.join("part.tsv.csv").exists(), "{v}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// (item 29.8.1) A PivotTable keeps Excel 2010's options (hideValuesRow) and the hidden items of a field in no area through a save;
+/// those hidden items filter its records, as in Excel; the agent sees them and changes them in place.
+#[test]
+fn a_pivot_keeps_its_2010_options_and_the_hidden_items_of_a_field_in_no_area() {
+    let path = fixture("pivot-shared-cache.xlsx", "hidden-items.xlsx");
+    let (mut s, v) = open(&path);
+    assert!(v.get("would_drop").is_none() && v.get("save_check").is_none(), "a save drops nothing now: {v}");
+    let out = dir().join("hidden-items-saved.xlsx");
+    save(&mut s, &out);
+    for n in ["xl/pivotTables/pivotTable1.xml", "xl/pivotTables/pivotTable2.xml"] {
+        let x = part(&out, n);
+        assert!(x.contains("<x14:pivotTableDefinition hideValuesRow=\"1\"/>"), "{n}: {x}");
+        assert!(x.contains("<item x=\"1\" h=\"1\"/>"), "{n}: Nuts hidden: {x}");
+    }
+    // the agent sees the field (PivotTable2 has no slicer on it: PivotTable1's slicer keeps its own selection)
+    let f = ok(&mut s, "execute", json!({"command": "pivot.fields", "params": {"pivot": "PivotTable2"}}));
+    assert_eq!(f["hiddenItems"], json!([{"field": "Product", "selected": ["Bolts"]}]), "{f}");
+    let f1 = ok(&mut s, "execute", json!({"command": "pivot.fields", "params": {"pivot": "PivotTable1"}}));
+    assert_eq!(f1["hiddenItems"], json!([]), "the slicer owns it there: {f1}");
+    // the totals are Excel's: Bolts only (North 10 + 2), then every product once the hidden items are cleared
+    let north = |s: &mut Server| -> Value {
+        ok(s, "execute", json!({"command": "pivot.refresh", "params": {"pivot": "PivotTable2"}}));
+        let r = ok(s, "read_range", json!({"range": "Pivot2!A1:B12"}));
+        r["values"].as_array().unwrap().iter().find(|row| row[0] == "North").map(|row| row[1].clone()).unwrap_or(Value::Null)
+    };
+    assert_eq!(north(&mut s), json!(12.0));
+    ok(&mut s, "execute", json!({"command": "pivot.filter", "params": {"pivot": "PivotTable2", "field": "Product", "selected": null}}));
+    assert_eq!(ok(&mut s, "execute", json!({"command": "pivot.fields", "params": {"pivot": "PivotTable2"}}))["hiddenItems"], json!([]));
+    assert_eq!(north(&mut s), json!(17.0));
+    // a field put in an area takes its hidden items with it
+    let path = fixture("pivot-shared-cache.xlsx", "hidden-items-2.xlsx");
+    let (mut s, _) = open(&path);
+    ok(&mut s, "execute", json!({"command": "pivot.addField", "params": {"pivot": "PivotTable2", "field": "Product", "area": "columns"}}));
+    let f = ok(&mut s, "execute", json!({"command": "pivot.fields", "params": {"pivot": "PivotTable2"}}));
+    assert_eq!(f["hiddenItems"], json!([]), "{f}");
+    assert_eq!(f["filters"], json!([{"field": "Product", "selected": ["Bolts"], "report": false}]), "{f}");
+}
