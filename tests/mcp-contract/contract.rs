@@ -1000,12 +1000,16 @@ fn open_says_what_a_save_would_drop() {
     m.ok("save", json!({"path": "plain.xlsx"}));
     let r = m.ok("open", json!({"path": "plain.xlsx"}));
     assert!(r.get("would_drop").is_none() && r.get("save_check").is_none(), "{r}");
-    // Excel's PivotTable options in its 2010 extension, which GridCraft does not keep (ledger 29.8.1)
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/mcp-contract/fixtures/pivot-slicer.xlsx");
-    std::fs::copy(&src, dir.join("pivots.xlsx")).unwrap();
+    // (item 29.8.1) Excel's PivotTable options in its 2010 extension are kept now: nothing to say
+    let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/mcp-contract/fixtures");
+    std::fs::copy(fx.join("pivot-slicer.xlsx"), dir.join("pivots.xlsx")).unwrap();
     let r = m.ok("open", json!({"path": "pivots.xlsx"}));
+    assert!(r.get("would_drop").is_none() && r.get("save_check").is_none(), "{r}");
+    // what-if changes in that extension are not kept: named
+    std::fs::copy(fx.join("pivot-whatif.xlsx"), dir.join("whatif.xlsx")).unwrap();
+    let r = m.ok("open", json!({"path": "whatif.xlsx"}));
     let drop = r["would_drop"].as_array().unwrap_or_else(|| panic!("{r}"));
-    assert!(drop.iter().any(|d| d.as_str().unwrap().contains("pivotTableDefinition")), "{r}");
+    assert!(drop.iter().any(|d| d.as_str().unwrap().contains("pivotChanges")), "{r}");
     assert!(r["next_step"].as_str().unwrap().contains("would_drop"), "{r}");
     std::fs::write(dir.join("notes.xlsx"), b"name,amount\nA,1\n").unwrap();
     let r = m.ok("open", json!({"path": "notes.xlsx"}));
