@@ -68,7 +68,9 @@ check 9 '"code":"outside_root"' "a path outside the write root is refused with a
 check 10 '"isError":false.*"warnings"' "forgiving tool name and arguments"
 check 11 '"errorCount":0' "formulas.recalculate"
 check 12 '"status":"not_running"' "cancel with nothing running says so"
-check 13 '"isError":false.*"would_drop":\[.*pivotTableDefinition' "open a workbook with a PivotTable and slicers; it says what a save would drop"
+check 13 '"isError":false' "open a workbook with a PivotTable and slicers"
+# (item 29.8.1) Excel 2010's PivotTable options are kept: a save drops nothing of it
+if grep -E '"id":13[,}]' "$OUT" | grep -q '"would_drop"'; then echo "FAIL the PivotTable workbook would drop something"; fail=1; else echo "ok   nothing of the PivotTable workbook a save would drop"; fi
 check 14 'Pivot!PivotTable1.*Bolts|Bolts.*Pivot!PivotTable1' "the PivotTable slicers are connected"
 check 15 '"isError":false' "save it again"
 check 3 '"measured":true' "memory is measured by the OS"
