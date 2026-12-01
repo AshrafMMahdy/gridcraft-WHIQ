@@ -1011,6 +1011,16 @@ fn open_says_what_a_save_would_drop() {
     let drop = r["would_drop"].as_array().unwrap_or_else(|| panic!("{r}"));
     assert!(drop.iter().any(|d| d.as_str().unwrap().contains("pivotChanges")), "{r}");
     assert!(r["next_step"].as_str().unwrap().contains("would_drop"), "{r}");
+    // (item 29.8.4) a template is checked as its workbook: nothing to say of a plain one, the what-if changes named in one that has them
+    m.ok("open", json!({"path": "plain.xlsx"}));
+    for t in ["plain.xltx", "plain.xltm"] {
+        m.ok("save", json!({"path": t}));
+        let r = m.ok("open", json!({"path": t}));
+        assert!(r.get("would_drop").is_none() && r.get("save_check").is_none(), "{t}: {r}");
+    }
+    std::fs::copy(fx.join("pivot-whatif.xltx"), dir.join("whatif.xltx")).unwrap();
+    let r = m.ok("open", json!({"path": "whatif.xltx"}));
+    assert!(r["would_drop"].as_array().is_some_and(|d| d.iter().any(|d| d.as_str().unwrap().contains("pivotChanges"))), "{r}");
     std::fs::write(dir.join("notes.xlsx"), b"name,amount\nA,1\n").unwrap();
     let r = m.ok("open", json!({"path": "notes.xlsx"}));
     assert!(r.get("would_drop").is_none() && r.get("save_check").is_none(), "{r}");

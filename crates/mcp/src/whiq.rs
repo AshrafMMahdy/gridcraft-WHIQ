@@ -701,12 +701,12 @@ pub(crate) fn roundtrip_value(path: &str, opened: Option<std::sync::Arc<gridcraf
     Ok(v)
 }
 
-/// (item 29.8, owner 2026-11-30, D2 A) the open of an .xlsx or .xlsm says what a save would drop (`would_drop`), so the agent knows
+/// (item 29.8, owner 2026-11-30, D2 A; the templates too, item 29.8.4) the open of an .xlsx, .xlsm, .xltx or .xltm says what a save would drop (`would_drop`), so the agent knows
 /// before it edits a customer's workbook; nothing is said when nothing would be. A check that cannot be made says so.
 fn save_check(b: &dyn Backend, v: &mut Value, a: &Args) {
     let Some(path) = a.get("path").and_then(Value::as_str) else { return };
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if !matches!(ext.as_str(), "xlsx" | "xlsm") || !v.is_object() {
+    if !matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") || !v.is_object() {
         return;
     }
     // a file that is not a package (text named .xlsx, read as delimited text: the answer's warnings say so) has no parts to keep

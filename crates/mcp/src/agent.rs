@@ -205,7 +205,7 @@ fn merged(name: &str, from: &[&str], all: &[Value], desc: &str) -> Value {
     d
 }
 
-const SAVE_DESC: &str = "Write the workbook to a file; the format follows the extension. .xlsx (default), .xlsm and .json save the \
+const SAVE_DESC: &str = "Write the workbook to a file; the format follows the extension. .xlsx (default), .xlsm, the templates .xltx and .xltm, and .json save the \
 workbook: it is on that file after (without `path`, saved where it is). Any other writes a copy and the workbook stays on its file: \
 .pdf with page setup (paper, orientation, fit_to_page / fit_width, margins, repeat_header_rows, gridlines, headings, header / \
 footer, pages; every sheet with `sheets`; the setup is kept on the sheet; without `path` the PDF comes back in the answer), .csv / \
@@ -228,9 +228,9 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
     ("new", "Create a new workbook and make it active: blank, or a built-in sample (\"budget\", \"sales\", \"grades\")."),
     (
         "open",
-        "Open a workbook file (.xlsx, .xlsm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json) and make it active. Excel 97-2003 .xls imports \
+        "Open a workbook file (.xlsx, .xlsm, the templates .xltx and .xltm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json) and make it active. Excel 97-2003 .xls imports \
          values, formulas and number formats; XLSB and ODS import worksheet data and cached formula values only (see `warnings`). An \
-         .xlsx or .xlsm is also checked for what a save would drop (`would_drop`: said only when something would).",
+         .xlsx, .xlsm, .xltx or .xltm is also checked for what a save would drop (`would_drop`: said only when something would).",
     ),
     (
         "close",

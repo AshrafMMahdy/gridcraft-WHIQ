@@ -184,7 +184,7 @@ fn open_plain(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
             Ok((wb, notes))
         }
         _ => Err(EngineError::Other(format!(
-            "GridCraft can't open '{name}': it is not text nor a kind of file it reads (.xlsx, .xlsm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json)"
+            "GridCraft can't open '{name}': it is not text nor a kind of file it reads (.xlsx, .xlsm, .xltx, .xltm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json)"
         ))),
     }
 }

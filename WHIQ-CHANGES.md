@@ -1213,3 +1213,11 @@ listed with the desktop app only, as before.
   (with a slicer taking the hidden items over and giving them back),
   engine `tests::a_chart_from_areas_apart_is_made_as_excel_makes_it`, mcp `tests` (areas that do not line up refused; build_workbook
   charts areas apart).
+
+## Item 29.8.4: Excel templates named and checked (2026-12-01)
+
+- `open` and `save` name the Excel templates .xltx and .xltm, which they open and save (keeping the template content type); the
+  refusal of a file it cannot read lists them too.
+- `open` of an .xltx or .xltm says what a save would drop (`would_drop`), as for .xlsx and .xlsm: the check skipped templates.
+- Test: the contract's `open_says_what_a_save_would_drop` opens plain .xltx / .xltm templates (nothing to say) and the what-if
+  workbook as an .xltx (fixture `pivot-whatif.xltx`, made by `make_pivot_whatif.py`): its pivotChanges are named.
