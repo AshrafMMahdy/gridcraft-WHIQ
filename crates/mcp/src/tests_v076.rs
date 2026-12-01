@@ -594,6 +594,22 @@ fn a_pivot_keeps_its_2010_options_and_the_hidden_items_of_a_field_in_no_area() {
     ok(&mut s, "execute", json!({"command": "pivot.filter", "params": {"pivot": "PivotTable2", "field": "Product", "selected": null}}));
     assert_eq!(ok(&mut s, "execute", json!({"command": "pivot.fields", "params": {"pivot": "PivotTable2"}}))["hiddenItems"], json!([]));
     assert_eq!(north(&mut s), json!(17.0));
+    // a slicer on that field takes the hidden items over (the PivotTable still shows Bolts only, without a refresh), and gives them
+    // back when deleted, as Excel leaves a deleted slicer's filter on its PivotTables
+    let path = fixture("pivot-shared-cache.xlsx", "hidden-items-3.xlsx");
+    let (mut s, _) = open(&path);
+    let north_now = |s: &mut Server| -> Value {
+        let r = ok(s, "read_range", json!({"range": "Pivot2!A1:B12"}));
+        r["values"].as_array().unwrap().iter().find(|row| row[0] == "North").map(|row| row[1].clone()).unwrap_or(Value::Null)
+    };
+    ok(&mut s, "execute", json!({"command": "sheet.activate", "params": {"sheet": "Pivot2"}}));
+    let sl = ok(&mut s, "execute", json!({"command": "insert.slicer", "params": {"pivot": "PivotTable2", "column": "Product"}}));
+    assert_eq!(ok(&mut s, "execute", json!({"command": "pivot.fields", "params": {"pivot": "PivotTable2"}}))["hiddenItems"], json!([]));
+    assert_eq!(north_now(&mut s), json!(12.0), "the slicer's selection is the hidden items: {sl}");
+    ok(&mut s, "execute", json!({"command": "slicer.delete", "params": {"slicer": sl["slicer"]}}));
+    let f = ok(&mut s, "execute", json!({"command": "pivot.fields", "params": {"pivot": "PivotTable2"}}));
+    assert_eq!(f["hiddenItems"], json!([{"field": "Product", "selected": ["Bolts"]}]), "{f}");
+    assert_eq!(north_now(&mut s), json!(12.0));
     // a field put in an area takes its hidden items with it
     let path = fixture("pivot-shared-cache.xlsx", "hidden-items-2.xlsx");
     let (mut s, _) = open(&path);

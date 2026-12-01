@@ -1203,6 +1203,13 @@ listed with the desktop app only, as before.
   - Found on the way, fixed: a range whose areas each name the sheet ("S!A1:A9,S!D1:D9") was read as a sheet named "S!A1:A9,S"
     by every command (`target_sheet`, `target_ranges`): each area's sheet is its own now; a comma inside a quoted sheet name is
     the name's.
-- Tests: xlsx `pivot_tests` (two literals), mcp `tests_v076::a_pivot_keeps_its_2010_options_and_the_hidden_items_of_a_field_in_no_area`,
+- **From the blind review, fixed:** a range over two sheets ("Sheet1!A1:A3,Sheet2!B1:B3") was acted on at the second area's address
+  on the first area's sheet by every command, and a chart took an area naming another sheet from the active one: refused in words
+  now (an area without a sheet is on the first area's). A slicer inserted on PivotTables whose field hid items in no area took them
+  over without recomputing the PivotTables (they showed the old figures): it recomputes them, and starts from the first linked
+  PivotTable that hides items. A slicer deleted, or disconnected from a PivotTable, took its filter with it: its selection now stays
+  on the PivotTable as the field's filter (in an area or a report filter) or its hidden items (in no area), as Excel leaves it.
+- Tests: xlsx `pivot_tests` (two literals), mcp `tests_v076::a_pivot_keeps_its_2010_options_and_the_hidden_items_of_a_field_in_no_area`
+  (with a slicer taking the hidden items over and giving them back),
   engine `tests::a_chart_from_areas_apart_is_made_as_excel_makes_it`, mcp `tests` (areas that do not line up refused; build_workbook
   charts areas apart).

@@ -431,11 +431,9 @@ fn select_data(s: &mut Session, p: &Json) -> Result<Json> {
     let rebuilt = match str_param(p, "range") {
         Some(range) => {
             // (item 29.8.3) one block or several areas, as Excel's Chart data range
-            let (sheet_name, areas) = super::insert::parse_areas("chart.selectData", range)?;
-            let src_si = match sheet_name {
-                Some(n) => d.wb.sheet_index(&n).ok_or_else(|| bad("chart.selectData", "no such sheet"))?,
-                None => d.wb.active_sheet,
-            };
+            let active = d.wb.sheet(d.wb.active_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
+            let (sheet_name, areas) = super::insert::parse_areas("chart.selectData", range, &active)?;
+            let src_si = d.wb.sheet_index(&sheet_name).ok_or_else(|| bad("chart.selectData", "no such sheet"))?;
             let b = super::insert::ChartBlock::from_areas("chart.selectData", areas)?;
             let src = d.wb.sheet(src_si).ok_or(EngineError::NoDocument)?;
             let by_rows = bool_param(p, "byRows").unwrap_or(b.cols.len() > b.rows.len() + 1);

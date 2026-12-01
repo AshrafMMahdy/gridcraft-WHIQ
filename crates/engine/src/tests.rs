@@ -3540,4 +3540,11 @@ fn a_chart_from_areas_apart_is_made_as_excel_makes_it() {
     assert!(e.contains("overlap"), "{e}");
     let e = s.execute("insert.chart", json!({"range": "Sheet1!A1:A4,Other!C1:C4"})).unwrap_err().to_string();
     assert!(e.contains("different sheets"), "{e}");
+    s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let e = s.execute("insert.chart", json!({"range": "A1:A4,Other!C1:C4"})).unwrap_err().to_string();
+    assert!(e.contains("different sheets"), "an area without a sheet is on the first's: {e}");
+    // any command on several areas: one sheet (it filled the first area's sheet at the second's address)
+    let e = s.execute("range.fill", json!({"range": "Sheet1!A1:A3,Other!B1:B3", "input": "x"})).unwrap_err().to_string();
+    assert!(e.contains("different sheets"), "{e}");
 }

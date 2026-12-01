@@ -301,15 +301,29 @@ pub(crate) fn ok() -> Result<Json> {
 /// areas.
 pub(crate) fn target_ranges(s: &Session, p: &Json) -> Result<Vec<RangeRef>> {
     if let Some(r) = str_param(p, "range").or_else(|| str_param(p, "cell")) {
+        // (item 29.8.3) each area may name the sheet ("S!A1:A9,S!D1:D9"), the first area's (or the call's) sheet; a comma inside
+        // a quoted sheet name is the name's
+        let parts = split_areas(r);
+        let first = if parts.len() > 1 { Some(sheet_name_of(s, p)?) } else { None };
         let mut out = Vec::new();
-        // (item 29.8.3) each area may name the sheet ("S!A1:A9,S!D1:D9"); a comma inside a quoted sheet name is the name's
-        for part in split_areas(r) {
-            let (_, body) = split_sheet(part.trim());
+        for part in parts {
+            let (sh, body) = split_sheet(part.trim());
+            if let (Some(sh), Some(first)) = (sh, &first)
+                && !sh.eq_ignore_ascii_case(first)
+            {
+                return Err(bad("range", format!("the areas of `{r}` are on different sheets; a range's areas are on one sheet")));
+            }
             out.push(RangeRef::parse(body.trim()).ok_or_else(|| bad("range", format!("not a range: `{part}`")))?);
         }
         return Ok(out);
     }
     Ok(s.doc()?.selection.ranges.clone())
+}
+
+/// The name of the sheet a call names ([`target_sheet`]).
+pub(crate) fn sheet_name_of(s: &Session, p: &Json) -> Result<String> {
+    let i = target_sheet(s, p)?;
+    s.doc()?.wb.sheet(i).map(|sh| sh.name.clone()).ok_or(EngineError::NoDocument)
 }
 
 /// WHIQ (item 29.8.3): the areas of a reference ("A1:A9,'My, Sheet'!D1:D9" is two): split at the commas outside a quoted sheet

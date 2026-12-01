@@ -200,8 +200,13 @@ fn insert_pivot_slicer(s: &mut Session, p: &Json, sheet: usize, links: Vec<Strin
     };
     let (columns, width, height) = slicer_size(p)?;
     let id = d.wb.next_object_id();
-    // (item 29.8.1) a field in no area whose items are hidden: the slicer starts from them (it shows what the PivotTable shows)
-    let selected = pt.hidden_items.iter().find(|f| f.source_col.eq_ignore_ascii_case(&column)).and_then(|f| f.selected.clone());
+    // (item 29.8.1) a field in no area whose items are hidden (on the first linked PivotTable that has them): the slicer starts
+    // from them, and filters every linked PivotTable so
+    let selected = links
+        .iter()
+        .filter_map(|l| crate::pivot::find_linked(&d.wb, l))
+        .filter_map(|(si, pi)| d.wb.sheet(si)?.pivots.get(pi))
+        .find_map(|pt| pt.hidden_items.iter().find(|f| f.source_col.eq_ignore_ascii_case(&column)).and_then(|f| f.selected.clone()));
     let slicer = Slicer {
         id,
         table: String::new(),
@@ -215,6 +220,8 @@ fn insert_pivot_slicer(s: &mut Session, p: &Json, sheet: usize, links: Vec<Strin
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.slicers.push(slicer);
         hand_to_slicer(&mut cx.wb, &links, &column);
+        refresh_connected(&mut cx.wb, &links);
+        cx.structural = true;
         Ok(json!({"slicer": id}))
     })
 }
@@ -227,6 +234,27 @@ fn hand_to_slicer(wb: &mut Workbook, links: &[String], column: &str) {
             && let Some(pt) = wb.sheet_mut(si).and_then(|sh| sh.pivots.get_mut(pi))
         {
             pt.hidden_items.retain(|f| !f.source_col.eq_ignore_ascii_case(column));
+        }
+    }
+}
+
+/// (item 29.8.1) A slicer leaving PivotTables (deleted, or disconnected) leaves its selection on them as the field's filter, as
+/// Excel keeps it: a field in an area or a report filter keeps it as its filter, a field in no area as its hidden items.
+fn take_from_slicer(wb: &mut Workbook, links: &[String], column: &str, selected: Option<&Vec<String>>) {
+    let Some(sel) = selected else { return };
+    for l in links {
+        let Some((si, pi)) = crate::pivot::find_linked(wb, l) else { continue };
+        let Some(pt) = wb.sheet_mut(si).and_then(|sh| sh.pivots.get_mut(pi)) else { continue };
+        let same = |f: &PivotFilter| f.source_col.eq_ignore_ascii_case(column);
+        let in_axes = pt.rows.iter().chain(pt.columns.iter()).any(|f| f.source_col.eq_ignore_ascii_case(column));
+        if let Some(f) = pt.filters.iter_mut().find(|f| same(f)) {
+            f.selected = Some(sel.clone());
+        } else if in_axes {
+            pt.filters.push(PivotFilter { source_col: column.to_string(), selected: Some(sel.clone()) });
+        } else if let Some(h) = pt.hidden_items.iter_mut().find(|f| same(f)) {
+            h.selected = Some(sel.clone());
+        } else {
+            pt.hidden_items.push(PivotFilter { source_col: column.to_string(), selected: Some(sel.clone()) });
         }
     }
 }
@@ -245,10 +273,14 @@ fn slicer_connections(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let old = cx.wb.sheet(sheet).and_then(|sh| sh.slicers.get(idx)).map(|sl| sl.pivots.clone()).unwrap_or_default();
         let mut column = String::new();
+        let mut selected = None;
         if let Some(sl) = cx.sheet_mut(sheet)?.slicers.get_mut(idx) {
             sl.pivots = links.clone();
             column = sl.column.clone();
+            selected = sl.selected.clone();
         }
+        let left: Vec<String> = old.iter().filter(|o| !links.contains(o)).cloned().collect();
+        take_from_slicer(&mut cx.wb, &left, &column, selected.as_ref());
         hand_to_slicer(&mut cx.wb, &links, &column);
         let mut all = old;
         all.extend(links.iter().cloned());
@@ -403,11 +435,19 @@ fn slicer_delete(s: &mut Session, p: &Json) -> Result<Json> {
         let ci = t.column_index(&sl.column)?;
         Some(t.range.start.col + ci as u32)
     });
-    let links = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.slicers.get(idx)).map(|sl| sl.pivots.clone()).unwrap_or_default();
+    let (links, column, selected) = s
+        .doc()?
+        .wb
+        .sheet(sheet)
+        .and_then(|sh| sh.slicers.get(idx))
+        .map(|sl| (sl.pivots.clone(), sl.column.clone(), sl.selected.clone()))
+        .unwrap_or_default();
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         sh.slicers.retain(|x| x.id != id);
         if !links.is_empty() {
+            // (item 29.8.1) its selection stays on the PivotTables, as in Excel
+            take_from_slicer(&mut cx.wb, &links, &column, selected.as_ref());
             refresh_connected(&mut cx.wb, &links);
             cx.structural = true;
             return Ok(Json::Null);

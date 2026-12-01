@@ -659,28 +659,28 @@ impl ChartBlock {
     }
 }
 
-/// WHIQ (item 29.8.3): the areas of `range` (each may name the sheet): the sheet they name (None: none does) and the areas.
-pub(crate) fn parse_areas(cmd: &str, range: &str) -> Result<(Option<String>, Vec<RangeRef>)> {
+/// WHIQ (item 29.8.3): the areas of `range` and their sheet: the first area's, else `default`; an area naming another sheet is
+/// refused (a chart's data is on one sheet).
+pub(crate) fn parse_areas(cmd: &str, range: &str, default: &str) -> Result<(String, Vec<RangeRef>)> {
     let mut sheet: Option<String> = None;
     let mut out = Vec::new();
     for part in super::split_areas(range.trim().trim_start_matches('=')) {
         let (sh, body) = split_sheet(part.trim());
-        if let Some(sh) = sh {
-            match &sheet {
-                Some(s) if !s.eq_ignore_ascii_case(&sh) => return Err(bad(cmd, "the areas are on different sheets; a chart's data is on one sheet")),
-                _ => sheet = Some(sh),
-            }
+        let first = sheet.get_or_insert_with(|| sh.clone().unwrap_or_else(|| default.to_string()));
+        if sh.is_some_and(|sh| !sh.eq_ignore_ascii_case(first)) {
+            return Err(bad(cmd, format!("the areas of `{range}` are on different sheets; a chart's data is on one sheet")));
         }
         out.push(RangeRef::parse(body.trim()).ok_or_else(|| bad(cmd, format!("not a range: `{part}`")))?);
     }
-    Ok((sheet, out))
+    Ok((sheet.unwrap_or_else(|| default.to_string()), out))
 }
 
 /// The data a chart is inserted on: `range` (one block or several areas), else the selection (its areas), else the block
 /// around the active cell.
 fn chart_block(s: &Session, p: &Json) -> Result<ChartBlock> {
     if let Some(r) = str_param(p, "range") {
-        let (_, areas) = parse_areas("insert.chart", r)?;
+        // the areas on the sheet the call names (the first area's)
+        let (_, areas) = parse_areas("insert.chart", r, &super::sheet_name_of(s, p)?)?;
         return ChartBlock::from_areas("insert.chart", areas);
     }
     let ranges = &s.doc()?.selection.ranges;
@@ -1181,8 +1181,9 @@ fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
         // Charts read from a file have no source range: take the block their series span.
         let Some((src, by_rows)) = c.source.clone().map(|s| (s, c.by_rows)).or_else(|| series_block(&c.series)) else { return Ok(Json::Null) };
         // (item 29.8.3) the source may be several areas
-        let Ok((sheet_name, mut areas)) = parse_areas("chart.switchRowColumn", &src) else { return Ok(Json::Null) };
-        let src_sheet = sheet_name.and_then(|n| cx.wb.sheet_index(&n)).unwrap_or(si);
+        let here = cx.wb.sheet(si).map(|sh| sh.name.clone()).unwrap_or_default();
+        let Ok((sheet_name, mut areas)) = parse_areas("chart.switchRowColumn", &src, &here) else { return Ok(Json::Null) };
+        let src_sheet = cx.wb.sheet_index(&sheet_name).unwrap_or(si);
         let Some(ssh) = cx.wb.sheet(src_sheet) else { return Ok(Json::Null) };
         // Whole-column/row references (common in files) span a million cells: clip the block's
         // far edges to the cells in use, then refuse anything still too large to chart.
