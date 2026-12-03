@@ -94,7 +94,44 @@ fn expr_to_file(e: Expr) -> String {
         }
         other => other,
     });
-    gridcraft_formula::print(&e)
+    gridcraft_formula::print(&split_long_text(e))
+}
+
+// AGREED LIMIT (owner, 2026-11-28, item 26 rule 6 "necessary limits - agreed"): 255 UTF-16 units — the longest text constant a formula in a file may hold — why: Excel refuses a file with a longer one (upstream #3673) — necessary because it is the file format's limit.
+const MAX_FILE_TEXT: usize = 255;
+
+/// A text constant longer than a file allows, written as a concatenation of constants that fit
+/// (`("…"&"…")`), as Excel's own limit asks (WHIQ item 30, upstream #3673: a longer one made Excel
+/// refuse the saved file). An inline array takes constants only, so its texts stay as they are.
+fn split_long_text(e: Expr) -> Expr {
+    use gridcraft_formula::BinOp;
+    let b = |x: Expr| Box::new(split_long_text(x));
+    match e {
+        Expr::Text(t) if t.encode_utf16().count() > MAX_FILE_TEXT => {
+            let mut pieces: Vec<String> = vec![String::new()];
+            let mut units = 0;
+            for c in t.chars() {
+                if units != 0 && units + c.len_utf16() > MAX_FILE_TEXT {
+                    pieces.push(String::new());
+                    units = 0;
+                }
+                units += c.len_utf16();
+                if let Some(last) = pieces.last_mut() {
+                    last.push(c);
+                }
+            }
+            let mut it = pieces.into_iter().map(|p| Expr::Text(p.into()));
+            let first = it.next().unwrap_or(Expr::Text("".into()));
+            Expr::Paren(Box::new(it.fold(first, |acc, x| Expr::Binary(BinOp::Concat, Box::new(acc), Box::new(x)))))
+        }
+        Expr::Array(rows) => Expr::Array(rows),
+        Expr::Unary(op, x) => Expr::Unary(op, b(*x)),
+        Expr::Paren(x) => Expr::Paren(b(*x)),
+        Expr::Binary(op, x, y) => Expr::Binary(op, b(*x), b(*y)),
+        Expr::Call(n, args) => Expr::Call(n, args.into_iter().map(split_long_text).collect()),
+        Expr::Invoke(c, args) => Expr::Invoke(b(*c), args.into_iter().map(split_long_text).collect()),
+        other => other,
+    }
 }
 
 /// `_xlpm.x` → `x` (any case, as the parser upper-cases function names).
@@ -131,6 +168,19 @@ mod tests {
         assert_eq!(to_file(&f), "NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9),1)+WORKDAY.INTL(DATE(2026,1,5),3,1)");
         assert_eq!(from_file("_xlfn.NETWORKDAYS.INTL(A1,B1,1)+_xlfn.WORKDAY.INTL(A1,3,1)"), "NETWORKDAYS.INTL(A1,B1,1)+WORKDAY.INTL(A1,3,1)");
         assert_eq!(from_file("NETWORKDAYS.INTL(A1,B1,1)"), "NETWORKDAYS.INTL(A1,B1,1)");
+    }
+
+    /// A text constant over 255 characters is written as constants that fit, joined; one in an
+    /// inline array stays (upstream #3673).
+    #[test]
+    fn long_text_is_written_as_short_quoted_literals() {
+        let first = "a".repeat(254);
+        let rest = "😀\"last";
+        let input = format!("LEN(\"{first}{}\")", rest.replace('"', "\"\""));
+        let expected = format!("LEN((\"{first}\"&\"😀\"\"last\"))");
+        assert_eq!(to_file(&Formula::new(&input)), expected);
+        assert_eq!(text_to_file(&input), expected);
+        assert_eq!(text_to_file("LEN(\"short\")"), "LEN(\"short\")");
     }
 
     #[test]
