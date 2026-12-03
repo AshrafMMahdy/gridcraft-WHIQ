@@ -204,3 +204,19 @@ fn a_long_dense_export_is_not_capped() {
     }
     assert_eq!(write_csv(&long, b',', text_of(&long)).unwrap().len(), 50 * 102);
 }
+
+/// WHIQ item 30 (owner: "Arabic CSV: encoding detected from the bytes"): a CSV saved by Excel in
+/// Windows-1256 reads as Arabic, not as Western letters; Western text stays Windows-1252, and the
+/// open says which it took.
+#[test]
+fn a_windows_1256_csv_reads_as_arabic() {
+    let arabic: &[u8] = &[199, 225, 199, 211, 227, 44, 199, 225, 223, 227, 237, 201, 10, 206, 209, 211, 199, 228, 201, 44, 49, 50, 10];
+    assert_eq!(crate::csv::single_byte_code_page(arabic), 1256);
+    assert_eq!(decode_text(arabic), "الاسم,الكمية\nخرسانة,12\n");
+    let western: &[u8] = &[110, 111, 109, 44, 113, 117, 97, 110, 116, 105, 116, 233, 10, 99, 97, 102, 233, 32, 99, 114, 232, 109, 101, 44, 49, 50, 10];
+    assert_eq!(crate::csv::single_byte_code_page(western), 1252);
+    assert_eq!(decode_text(western), "nom,quantité\ncafé crème,12\n");
+    let (wb, notes) = crate::csv::read_csv_noted(arabic, &CsvOptions::default()).unwrap();
+    assert_eq!(v(&wb, 1, 0), Value::Text("خرسانة".into()));
+    assert!(notes.iter().any(|n| n.contains("Windows-1256")), "{notes:?}");
+}
