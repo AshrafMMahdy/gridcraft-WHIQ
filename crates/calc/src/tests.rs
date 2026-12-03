@@ -1337,3 +1337,20 @@ fn large_references_keep_shapes_and_searches_as_read_whole() {
         assert_eq!(t.get(&format!("E{}", i + 1)), trimmed[i], "{f}");
     }
 }
+
+/// WHIQ item 30: a subtraction of two numbers the same to Excel's 15 significant digits is 0, as in
+/// Excel (=0.1+0.2-0.3 showed 5.55E-17); other results keep their full precision.
+#[test]
+fn a_subtraction_to_nearly_zero_is_zero_as_in_excel() {
+    let mut t = T::new();
+    t.set("A1", "=0.1+0.2-0.3");
+    assert_eq!(t.num("A1"), 0.0);
+    t.set("A2", "=1-0.9-0.1");
+    assert_eq!(t.num("A2"), 0.0);
+    t.set("A3", "=0.3+(-0.1-0.2)");
+    assert_eq!(t.num("A3"), 0.0);
+    t.set("A4", "=1.0000000000001-1");
+    assert!((t.num("A4") - 1e-13).abs() < 1e-18, "a real difference stays: {}", t.num("A4"));
+    t.set("A5", "=0.1+0.2");
+    assert_eq!(t.num("A5"), 0.1 + 0.2, "an addition of same-signed numbers is unchanged");
+}

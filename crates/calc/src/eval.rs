@@ -1844,6 +1844,15 @@ pub fn binary_values(op: BinOp, x: &Value, y: &Value, sys: gridcraft_core::DateS
     zip2(x, y, |a, b| binary_scalar(op, a, b, sys))
 }
 
+// AGREED LIMIT (owner, 2026-11-28, item 26 rule 6 "necessary limits - agreed"): 15 significant digits — two numbers the same to 15 significant digits subtract to exactly 0 — why: Excel keeps 15 significant digits and sets a subtraction that close to zero to 0 (=0.1+0.2-0.3 is 0 in Excel, 5.55E-17 here before) — necessary because it is Excel's documented precision.
+const EXCEL_DIGITS: usize = 15;
+
+/// `x - y` cancels to zero as Excel sees it: the two are the same to Excel's 15 significant digits
+/// (WHIQ item 30).
+fn cancels(x: f64, y: f64) -> bool {
+    x != y && x.is_finite() && y.is_finite() && x != 0.0 && format!("{x:.*e}", EXCEL_DIGITS - 1) == format!("{y:.*e}", EXCEL_DIGITS - 1)
+}
+
 fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSystem) -> Value {
     if let Value::Error(e) = a {
         return Value::Error(*e);
@@ -1857,8 +1866,8 @@ fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSyste
     };
     use std::cmp::Ordering::*;
     match op {
-        BinOp::Add => num(|x, y| Value::number(x + y)),
-        BinOp::Sub => num(|x, y| Value::number(x - y)),
+        BinOp::Add => num(|x, y| Value::number(if cancels(x, -y) { 0.0 } else { x + y })),
+        BinOp::Sub => num(|x, y| Value::number(if cancels(x, y) { 0.0 } else { x - y })),
         BinOp::Mul => num(|x, y| Value::number(x * y)),
         BinOp::Div => num(|x, y| if y == 0.0 { Value::Error(CellError::Div0) } else { Value::number(x / y) }),
         BinOp::Pow => num(|x, y| {
