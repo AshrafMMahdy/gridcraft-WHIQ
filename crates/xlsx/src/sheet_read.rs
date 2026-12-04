@@ -609,7 +609,8 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
         return;
     }
     let dynamic = c.attr("cm").is_some();
-    let formula = c.child("f").and_then(|f| read_formula(cx, st, f, pos, dynamic));
+    // (the file's dynamic-array mark kept, so saving never turns the formula into a legacy one)
+    let formula = c.child("f").and_then(|f| read_formula(cx, st, f, pos, dynamic)).map(|f| Formula { dynamic, ..f });
     // A formula without dynamic-array metadata is a legacy formula, unless entered as a
     // Ctrl+Shift+Enter array (upstream #417; parsed when it is rewritten, not here).
     if !dynamic && formula.as_ref().is_some_and(|f| f.array.is_none()) {

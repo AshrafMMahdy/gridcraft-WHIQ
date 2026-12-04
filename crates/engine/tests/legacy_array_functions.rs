@@ -333,3 +333,15 @@ fn open(bytes: &[u8]) -> Session {
     s.execute("file.open", json!({"name": "legacy.xlsx", "base64": gridcraft_engine::io::base64_encode(bytes)})).unwrap();
     s
 }
+
+/// WHIQ item 30 (blind review): a file opened without a session (`gridcraft-cli check`) reads its
+/// legacy formulas with the library's function facts, as a session does: a reference parameter of
+/// a library function (TRIMMEAN's array, WORKDAY's holidays) is not intersected.
+#[test]
+fn a_file_opened_without_a_session_reads_legacy_formulas_with_the_librarys_facts() {
+    let formulas = [("C5".to_string(), "TRIMMEAN(A1:B2,0.2)".to_string()), ("C6".to_string(), "WORKDAY(A1,5,A1:B2)".to_string())];
+    let (wb, _) = gridcraft_engine::io::open_bytes("legacy.xlsx", &legacy_xlsx(&formulas, "")).unwrap();
+    let text = |a: &str| wb.sheet(0).unwrap().cell(CellRef::parse(a).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone()).unwrap();
+    assert_eq!(text("C5"), "TRIMMEAN(A1:B2,0.2)");
+    assert_eq!(text("C6"), "WORKDAY(A1,5,A1:B2)");
+}

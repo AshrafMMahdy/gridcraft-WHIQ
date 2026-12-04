@@ -380,6 +380,8 @@ fn read_dxf(x: &El, palette: &[u32], fmts: &HashMap<u32, String>) -> Style {
     }
     if let Some(p) = x.child("protection") {
         s.protection = read_protection(p);
+        // stated with the default values: kept to be written back (other values are written anyway)
+        s.dxf_protection = s.protection == gridcraft_model::style::Protection::default();
     }
     s
 }
@@ -737,7 +739,7 @@ pub fn dxf_xml(tag: &str, d: &Style, nf: &mut NumFmts) -> String {
     if d.borders != def.borders {
         dx.push_str(&border_xml(&d.borders));
     }
-    if d.protection != def.protection {
+    if d.dxf_protection || d.protection != def.protection {
         let _ = write!(dx, "<protection locked=\"{}\" hidden=\"{}\"/>", d.protection.locked as u8, d.protection.hidden as u8);
     }
     let _ = write!(dx, "</{tag}>");

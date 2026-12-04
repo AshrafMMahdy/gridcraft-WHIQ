@@ -343,6 +343,11 @@ pub struct Style {
     /// Number format code; "General" by default.
     pub num_fmt: NumFmt,
     pub protection: Protection,
+    /// A differential format (`dxf`) that states its protection with the default values (locked, not
+    /// hidden): written back as the file had it (upstream #717, "Preserve default dxf protection"; WHIQ
+    /// item 30). Other values are written whenever they are set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dxf_protection: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

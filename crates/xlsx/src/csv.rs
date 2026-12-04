@@ -28,22 +28,26 @@ const CP1256: [u32; 128] = [
 
 /// The single-byte code page a text that is not UTF-8 was written in, told from its bytes (WHIQ
 /// item 30, owner: "Arabic CSV: encoding detected from the bytes"). Arabic in Windows-1256 is
-/// words made wholly of bytes 0x80–0xFF; Western text in Windows-1252 has them inside words of
-/// ASCII letters ("café"). Whichever kind of word is the more common decides.
+/// words with no ASCII letter holding an Arabic letter's byte; Western text in Windows-1252 has
+/// its accented letters inside words of ASCII letters ("café"). Whichever kind of word is the more
+/// common decides. A word of symbols both code pages share (€, £, °, «», a dash) counts for
+/// neither.
 pub fn single_byte_code_page(bytes: &[u8]) -> u16 {
-    let (mut high_words, mut mixed_words) = (0usize, 0usize);
+    // The bytes that are an Arabic letter in Windows-1256 and an accented Latin letter in
+    // Windows-1252 (the letters both pages share, à â ç è é ê ë î ï ô ù û ü, and × ÷, left out).
+    let arabic = |b: u8| matches!(b, 0xC1..=0xD6 | 0xD8..=0xDF | 0xE1 | 0xE3..=0xE6 | 0xEC | 0xED | 0xF0..=0xF3 | 0xF5 | 0xF6 | 0xF8 | 0xFA);
+    let (mut arabic_words, mut mixed_words) = (0usize, 0usize);
     for word in bytes.split(|b| b.is_ascii_whitespace() || b.is_ascii_punctuation() || b.is_ascii_digit()) {
-        let high = word.iter().filter(|b| **b >= 0x80).count();
-        if high == 0 {
+        if !word.iter().any(|b| *b >= 0x80) {
             continue;
         }
         if word.iter().any(u8::is_ascii_alphabetic) {
             mixed_words += 1;
-        } else {
-            high_words += 1;
+        } else if word.iter().any(|b| arabic(*b)) {
+            arabic_words += 1;
         }
     }
-    if high_words > mixed_words { 1256 } else { 1252 }
+    if arabic_words > mixed_words { 1256 } else { 1252 }
 }
 
 /// Decodes CSV bytes: UTF-8/UTF-16 BOMs, else UTF-8, else the single-byte code page its bytes

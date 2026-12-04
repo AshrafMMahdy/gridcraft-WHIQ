@@ -8,8 +8,8 @@ use gridcraft_model::{Sheet, Workbook};
 use crate::{EngineError, Result};
 
 /// The function library's answers to what the XLSX reader and writer need to know about functions
-/// (which names are built in, which parameters take a single value) (upstream #417). Built in: what
-/// the calculator knows, its special functions included.
+/// (which names are built in, which parameters take a single value) (upstream #417), passed on every
+/// read and write here. Built in: what the calculator knows, its special functions included.
 pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::FunctionInfo {
     is_builtin: gridcraft_calc::is_known_function,
     is_scalar_arg: |name, i| gridcraft_functions::lookup(name).is_none_or(|s| s.is_scalar_arg(i)),
@@ -63,6 +63,7 @@ pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
 /// [`open_bytes`], first decrypting a password-protected workbook with `password`. Errors never
 /// quote the password.
 pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>) -> Result<(Workbook, Vec<String>)> {
+    crate::register_hooks();
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
         let (mut wb, warnings) = open_plain(name, bytes)?;
         fit_imported_rows(&mut wb);
@@ -155,7 +156,7 @@ fn open_plain(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
     }
     // Text named `.xlsx` is read as text.
     if sniffed == gridcraft_xlsx::Format::Xlsx || (kind == Some(FileKind::Xlsx) && sniffed != gridcraft_xlsx::Format::Csv) {
-        let (wb, report) = gridcraft_xlsx::read_xlsx(bytes).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
+        let (wb, report) = gridcraft_xlsx::read_xlsx_with(bytes, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
         return Ok((wb, report.warnings));
     }
     match kind {
@@ -245,7 +246,7 @@ fn save_bytes_unchecked(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec
     match kind {
         // The extension picks the package kind; only the macro-enabled kinds (.xlsm, .xltm) carry
         // the VBA project, so any other name saves without it, as Excel does.
-        FileKind::Xlsx => gridcraft_xlsx::write_xlsx_as(wb, gridcraft_xlsx::XlsxKind::from_path(path)).map_err(|e| EngineError::Other(e.to_string())),
+        FileKind::Xlsx => gridcraft_xlsx::write_xlsx_with(wb, gridcraft_xlsx::XlsxKind::from_path(path), XLSX_FUNCTIONS).map_err(|e| EngineError::Other(e.to_string())),
         FileKind::Xls => {
             Err(EngineError::Other("Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
@@ -287,7 +288,7 @@ pub fn save_to_path(wb: &Workbook, path: &str, kind: Option<FileKind>) -> Result
     write_file_with(path, &mut |f| {
         {
             let mut w = std::io::BufWriter::with_capacity(1 << 20, &mut *f);
-            gridcraft_xlsx::write_xlsx_into(wb, xk, &mut w).map_err(|e| EngineError::Other(e.to_string()))?;
+            gridcraft_xlsx::write_xlsx_into_with(wb, xk, &mut w, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(e.to_string()))?;
             std::io::Write::flush(&mut w).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         }
         n = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -621,6 +622,7 @@ pub fn open_for_read(path: &str) -> Result<std::fs::File> {
 /// (the caller reads it as bytes).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_xlsx_file(path: &str) -> Result<Option<(Workbook, Vec<String>)>> {
+    crate::register_hooks();
     let path = &crate::file_access::resolve_relative(path, crate::file_access::Access::Read);
     crate::file_access::check_read(path).map_err(EngineError::Other)?;
     let file = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
@@ -628,7 +630,7 @@ pub fn open_xlsx_file(path: &str) -> Result<Option<(Workbook, Vec<String>)>> {
         return Ok(None);
     }
     let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
-    let (mut wb, report) = gridcraft_xlsx::read_xlsx_file(file).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
+    let (mut wb, report) = gridcraft_xlsx::read_xlsx_file_with(file, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
     fit_imported_rows(&mut wb);
     Ok(Some((wb, report.warnings)))
 }

@@ -220,3 +220,16 @@ fn a_windows_1256_csv_reads_as_arabic() {
     assert_eq!(v(&wb, 1, 0), Value::Text("خرسانة".into()));
     assert!(notes.iter().any(|n| n.contains("Windows-1256")), "{notes:?}");
 }
+
+/// WHIQ item 30 (blind review): symbols both code pages share (€, £, °) are no Arabic words: a
+/// Western price list with few accented words stays Windows-1252.
+#[test]
+fn a_western_csv_with_currency_signs_stays_western() {
+    let western = b"Artikel;Netto;Brutto\nB\xe4cker;12 \x80;14 \x80\nGr\xf6\xdfe;5 \x80;6 \x80\nPreis;3 \xa3;4 \xb0\n";
+    assert_eq!(crate::csv::single_byte_code_page(western), 1252);
+    let text = crate::csv::decode_text(western);
+    assert!(text.contains("Bäcker") && text.contains("Größe") && text.contains("12 €"), "{text}");
+    // Arabic words with a euro sign beside them are still Arabic.
+    let arabic = b"\xc7\xe1\xd3\xdA\xd1;12 \x80\n\xc7\xe1\xdF\xe3\xed\xc9;3 \x80\n";
+    assert_eq!(crate::csv::single_byte_code_page(arabic), 1256);
+}

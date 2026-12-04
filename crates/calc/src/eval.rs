@@ -172,6 +172,9 @@ pub struct Evaluator<'h> {
     pub at: CellRef,
     env: Vec<(String, Ev)>,
     depth: usize,
+    /// The address of the expression that is the cell formula's final operation (0: none), where an
+    /// addition or subtraction that cancels at Excel's 15 digits gives 0 ([`Evaluator::formula_value`]).
+    final_op: usize,
 }
 
 struct FnCtx<'a, 'h> {
@@ -209,20 +212,35 @@ impl Ctx for FnCtx<'_, '_> {
                 _ => None,
             })
             .collect();
-        let mut ev = Evaluator { host: &mut *self.ev.host, sheet: area.sheet, at, env, depth: self.ev.depth };
+        let mut ev = Evaluator { host: &mut *self.ev.host, sheet: area.sheet, at, env, depth: self.ev.depth, final_op: 0 };
         Some(matches!(ev.value(&shifted).scalar().to_bool(), Ok(true)))
     }
 }
 
 impl<'h> Evaluator<'h> {
     pub fn new(host: &'h mut dyn Host, sheet: usize, at: CellRef) -> Self {
-        Evaluator { host, sheet, at, env: Vec::new(), depth: 0 }
+        Evaluator { host, sheet, at, env: Vec::new(), depth: 0, final_op: 0 }
     }
 
     /// Evaluates to a value (references are dereferenced; multi-cell → array).
     pub fn value(&mut self, e: &Expr) -> Value {
         let ev = self.eval(e);
         self.deref(ev)
+    }
+
+    /// [`Evaluator::value`] of a cell's whole formula. When its final operation (the file's own
+    /// parentheses around it aside) is an addition or a subtraction whose two numbers are the same
+    /// to Excel's 15 significant digits, the result is 0, as in Excel (`=0.1+0.2-0.3` is 0); inside
+    /// a formula the difference is kept (`=1*(.5-.4-.1)` is -2.78E-17, Microsoft KB 78113) (WHIQ item 30).
+    pub fn formula_value(&mut self, e: &Expr) -> Value {
+        let mut last = e;
+        while let Expr::Paren(x) = last {
+            last = x;
+        }
+        let outer = std::mem::replace(&mut self.final_op, std::ptr::from_ref(last) as usize);
+        let v = self.value(e);
+        self.final_op = outer;
+        v
     }
 
     fn resolve_sheet(&self, s: &SheetSel) -> Result<Vec<usize>, CellError> {
@@ -396,7 +414,10 @@ impl<'h> Evaluator<'h> {
             Expr::Name(n) => self.name(n),
             Expr::Struct(s) => self.structured(s),
             Expr::Unary(op, x) => self.unary(*op, x),
-            Expr::Binary(op, a, b) => self.binary(*op, a, b),
+            Expr::Binary(op, a, b) => {
+                let last = std::ptr::from_ref(e) as usize == self.final_op;
+                self.binary(*op, a, b, last)
+            }
             Expr::Call(name, args) => self.call(name, args),
             Expr::Invoke(callee, args) => {
                 let f = self.eval(callee);
@@ -589,7 +610,8 @@ impl<'h> Evaluator<'h> {
         None
     }
 
-    fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Ev {
+    /// `last`: this is the cell formula's final operation ([`Evaluator::formula_value`]).
+    fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr, last: bool) -> Ev {
         match op {
             BinOp::Range => {
                 let (x, y) = (self.eval(a), self.eval(b));
@@ -658,7 +680,9 @@ impl<'h> Evaluator<'h> {
                 let mut acc = self.value(left);
                 while let Some((o, r)) = rest.pop() {
                     let y = self.value(r);
-                    acc = binary_values(o, &acc, &y, self.host.workbook().date_system);
+                    let sys = self.host.workbook().date_system;
+                    // the chain's last operator is the formula's own when this is its final operation
+                    acc = if last && rest.is_empty() { final_values(o, &acc, &y, sys) } else { binary_values(o, &acc, &y, sys) };
                 }
                 Ev::V(acc)
             }
@@ -1849,9 +1873,26 @@ pub fn binary_values(op: BinOp, x: &Value, y: &Value, sys: gridcraft_core::DateS
 const EXCEL_DIGITS: usize = 15;
 
 /// `x - y` cancels to zero as Excel sees it: the two are the same to Excel's 15 significant digits
-/// (WHIQ item 30).
+/// (WHIQ item 30). Two numbers further apart than that are told without formatting them.
 fn cancels(x: f64, y: f64) -> bool {
-    x != y && x.is_finite() && y.is_finite() && x != 0.0 && format!("{x:.*e}", EXCEL_DIGITS - 1) == format!("{y:.*e}", EXCEL_DIGITS - 1)
+    x != y
+        && x.is_finite()
+        && y.is_finite()
+        && x != 0.0
+        && (x - y).abs() <= x.abs() * 1e-13
+        && format!("{x:.*e}", EXCEL_DIGITS - 1) == format!("{y:.*e}", EXCEL_DIGITS - 1)
+}
+
+/// [`binary_values`] for a cell formula's final operation: an addition or subtraction that cancels
+/// at Excel's 15 digits is 0 ([`Evaluator::formula_value`]).
+fn final_values(op: BinOp, x: &Value, y: &Value, sys: gridcraft_core::DateSystem) -> Value {
+    if !matches!(op, BinOp::Add | BinOp::Sub) {
+        return binary_values(op, x, y, sys);
+    }
+    zip2(x, y, |a, b| match (binary_scalar(op, a, b, sys), a.to_number_in(sys), b.to_number_in(sys)) {
+        (Value::Number(_), Ok(p), Ok(q)) if cancels(p, if op == BinOp::Add { -q } else { q }) => Value::number(0.0),
+        (v, ..) => v,
+    })
 }
 
 fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSystem) -> Value {
@@ -1867,8 +1908,8 @@ fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSyste
     };
     use std::cmp::Ordering::*;
     match op {
-        BinOp::Add => num(|x, y| Value::number(if cancels(x, -y) { 0.0 } else { x + y })),
-        BinOp::Sub => num(|x, y| Value::number(if cancels(x, y) { 0.0 } else { x - y })),
+        BinOp::Add => num(|x, y| Value::number(x + y)),
+        BinOp::Sub => num(|x, y| Value::number(x - y)),
         BinOp::Mul => num(|x, y| Value::number(x * y)),
         BinOp::Div => num(|x, y| if y == 0.0 { Value::Error(CellError::Div0) } else { Value::number(x / y) }),
         BinOp::Pow => num(|x, y| {

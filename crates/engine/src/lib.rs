@@ -295,12 +295,16 @@ pub struct Session {
     pub memory_notes: Vec<String>,
 }
 
+/// What the calculator reaches through the engine, set before any workbook is opened or
+/// calculated: GETPIVOTDATA builds a read file's report index here (WHIQ item 30). Every way in —
+/// a session, or a file opened without one (`gridcraft-cli check`) — sets it.
+pub(crate) fn register_hooks() {
+    let _ = gridcraft_model::PIVOT_INDEXER.set(pivot::index_cells);
+}
+
 impl Session {
     pub fn new() -> Session {
-        // WHIQ: the XLSX reader and writer take their function facts from the library (legacy formulas, upstream #417).
-        gridcraft_xlsx::set_functions(io::XLSX_FUNCTIONS);
-        // GETPIVOTDATA builds a read file's report index through the engine (WHIQ item 30).
-        let _ = gridcraft_model::PIVOT_INDEXER.set(pivot::index_cells);
+        register_hooks();
         Session::default()
     }
     pub fn documents(&self) -> &[DocState] {

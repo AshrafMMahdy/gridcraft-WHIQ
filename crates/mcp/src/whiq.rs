@@ -685,7 +685,7 @@ pub(crate) fn roundtrip_value(path: &str, opened: Option<std::sync::Arc<gridcraf
         {
             let f = std::fs::File::create(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
             let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
-            gridcraft_engine::xlsx::write_xlsx_into(&wb, kind, &mut w).map_err(|e| format!("{path}: {e}"))?;
+            gridcraft_engine::xlsx::write_xlsx_into_with(&wb, kind, &mut w, gridcraft_engine::io::XLSX_FUNCTIONS).map_err(|e| format!("{path}: {e}"))?;
             std::io::Write::flush(&mut w).map_err(|e| e.to_string())?;
         }
         let before = gridcraft_engine::io::open_for_read(path).map_err(|e| e.to_string())?;

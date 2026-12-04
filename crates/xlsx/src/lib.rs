@@ -108,23 +108,11 @@ impl Default for FunctionInfo {
     }
 }
 
-/// WHIQ: the function facts [`read_xlsx`], [`read_xlsx_file`] and the writers use, set once by the
-/// engine from its function library ([`set_functions`]); [`FunctionInfo::default`] until then.
-static FUNCTIONS: std::sync::OnceLock<FunctionInfo> = std::sync::OnceLock::new();
-
-/// Sets the function facts the reader and writer use when the caller gives none. The first call wins.
-pub fn set_functions(functions: FunctionInfo) {
-    let _ = FUNCTIONS.set(functions);
-}
-
-pub(crate) fn functions() -> FunctionInfo {
-    FUNCTIONS.get().copied().unwrap_or_default()
-}
-
 /// Reads an `.xlsx` / `.xlsm` / `.xltx` / `.xltm` package (the workbook part is found through the
-/// package relationships, so every main-part content type is accepted).
+/// package relationships, so every main-part content type is accepted), with the default
+/// [`FunctionInfo`].
 pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
-    read::read_xlsx(bytes, functions())
+    read::read_xlsx(bytes, FunctionInfo::default())
 }
 
 /// [`read_xlsx`] with the caller's function facts.
@@ -134,7 +122,12 @@ pub fn read_xlsx_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook
 
 /// WHIQ: [`read_xlsx`] from an open file (never read whole into memory; sheets stream).
 pub fn read_xlsx_file(file: std::fs::File) -> Result<(Workbook, ReadReport), IoError> {
-    read::read_xlsx_file(file, functions())
+    read::read_xlsx_file(file, FunctionInfo::default())
+}
+
+/// WHIQ: [`read_xlsx_file`] with the caller's function facts.
+pub fn read_xlsx_file_with(file: std::fs::File, functions: FunctionInfo) -> Result<(Workbook, ReadReport), IoError> {
+    read::read_xlsx_file(file, functions)
 }
 
 /// WHIQ: [`sniff`] on an open file: its first bytes, and for a zip its directory only.
@@ -207,12 +200,12 @@ impl XlsxKind {
 
 /// Writes a workbook as an `.xlsx` package, or as an `.xlsm` one when it holds a VBA project.
 pub fn write_xlsx(wb: &Workbook) -> Result<Vec<u8>, IoError> {
-    write::write_xlsx(wb, if wb.vba_project.is_some() { XlsxKind::MacroWorkbook } else { XlsxKind::Workbook }, functions())
+    write::write_xlsx(wb, if wb.vba_project.is_some() { XlsxKind::MacroWorkbook } else { XlsxKind::Workbook }, FunctionInfo::default())
 }
 
 /// Writes a workbook as the given member of the `.xlsx` family.
 pub fn write_xlsx_as(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
-    write::write_xlsx(wb, kind, functions())
+    write::write_xlsx(wb, kind, FunctionInfo::default())
 }
 
 /// [`write_xlsx_as`] with the caller's function facts.
@@ -223,7 +216,17 @@ pub fn write_xlsx_with(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo) -
 /// WHIQ: [`write_xlsx_as`] straight into `w` (a file): sheets are compressed row by row, and
 /// neither their XML nor the package is held whole in memory.
 pub fn write_xlsx_into<W: std::io::Write + std::io::Seek>(wb: &Workbook, kind: XlsxKind, w: &mut W) -> Result<(), IoError> {
-    write::write_xlsx_into(wb, kind, w, functions())
+    write::write_xlsx_into(wb, kind, w, FunctionInfo::default())
+}
+
+/// WHIQ: [`write_xlsx_into`] with the caller's function facts.
+pub fn write_xlsx_into_with<W: std::io::Write + std::io::Seek>(
+    wb: &Workbook,
+    kind: XlsxKind,
+    w: &mut W,
+    functions: FunctionInfo,
+) -> Result<(), IoError> {
+    write::write_xlsx_into(wb, kind, w, functions)
 }
 
 /// CSV import options.

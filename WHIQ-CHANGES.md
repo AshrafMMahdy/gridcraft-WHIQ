@@ -1242,3 +1242,13 @@ listed with the desktop app only, as before.
   formula (`cm`), and `=@VLOKUP(…)` as a plain one; its range argument is still not taken for a single value (the v0.7.6 fault).
   Test: `an_unknown_function_is_saved_as_excel_saves_a_user_defined_one`.
 - Release: the fonts come from this fork's `craft-fonts` branch (storytold/craft-fonts 4391305, tree 93881ff, checked at build).
+- Blind review, judged and fixed: (1) a Western Windows-1252 CSV with standalone symbols (€ £ °) was read as Arabic: only a word
+  holding a byte that is an Arabic letter in Windows-1256 (and an accented letter in 1252) counts as Arabic now; (2) a file opened
+  without a session (`gridcraft-cli check`) read legacy formulas with the default function facts and gave GETPIVOTDATA #REF!: the
+  engine now passes its function facts on every read and write (`read_xlsx_with`, `read_xlsx_file_with`, `write_xlsx_with`,
+  `write_xlsx_into_with`; the process-wide setting is gone) and registers the report index on every open; (3) the "cancels to zero
+  at 15 digits" rule applied to every + and − inside a formula: it applies only to the formula's final operation, as Excel does
+  (Microsoft KB 78113: `=1*(.5-.4-.1)` is -2.78E-17), and numbers far apart are told without formatting them; (4) a formula the
+  file marks dynamic (`cm`) whose analysis could not finish was saved without the mark: `Formula::dynamic` keeps the file's mark
+  (upstream's design); (6) the rewritten legacy formulas keep no parse in memory, and a dxf stating the default protection keeps
+  it on save (the part of upstream #717 left out). (5) Upstream's two analysis bounds (depth 256, 16384 nodes) are put to the owner.

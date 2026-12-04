@@ -1497,6 +1497,14 @@ fn a_subtraction_to_nearly_zero_is_zero_as_in_excel() {
     assert_eq!(t.num("A4"), 1.0000000000001_f64 - 1.0, "a real difference stays");
     t.set("A5", "=0.1+0.2");
     assert_eq!(t.num("A5"), 0.1 + 0.2, "an addition of same-signed numbers is unchanged");
+    // Only the formula's final operation: inside a formula the difference is kept (Microsoft KB
+    // 78113: =1*(.5-.4-.1) is -2.78E-17), and the file's parentheses around the whole do not count.
+    t.set("A6", "=1*(.5-.4-.1)");
+    assert_eq!(t.num("A6"), 1.0 * (0.5 - 0.4 - 0.1));
+    t.set("A7", "=(0.1+0.2-0.3)*1E17");
+    assert_eq!(t.num("A7"), (0.1 + 0.2 - 0.3) * 1e17);
+    t.set("A8", "=(.5-.4-.1)");
+    assert_eq!(t.num("A8"), 0.0);
 }
 
 /// Sorting and ranking compare numbers exactly while `=` and COUNTIF compare them at 15

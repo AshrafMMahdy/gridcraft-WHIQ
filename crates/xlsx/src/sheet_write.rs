@@ -362,6 +362,9 @@ fn write_sheet_with(wb: &Workbook, si: usize, selected: bool, out: &mut Out, sin
             let mut legacy_cell = None;
             let array = dynamic.get(c).copied().or_else(|| {
                 let f = cell?.formula.as_ref().filter(|f| f.array.is_none())?;
+                if f.dynamic {
+                    return Some(RangeRef::cell(*c));
+                }
                 match crate::array_formula::export(wb, si, *c, f, out.functions) {
                     crate::array_formula::Export::Unchanged => None,
                     crate::array_formula::Export::Dynamic => Some(RangeRef::cell(*c)),

@@ -1521,6 +1521,39 @@ fn cross_sheet_rules_are_written_in_the_x14_extension() {
     assert_eq!(got, wb.sheet(0).unwrap().cond_formats);
 }
 
+/// A dxf that states its protection with the default values (locked, not hidden) keeps it on save
+/// (upstream #717 "Preserve default dxf protection"; WHIQ item 30, blind review).
+#[test]
+fn a_dxf_stating_default_protection_keeps_it() {
+    let mut wb = Workbook::new();
+    let st = Style { fill: Fill::solid(Color::Rgb(0xFFC7CE)), dxf_protection: true, ..Style::default() };
+    wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+        ranges: vec![rr("A1:A5")],
+        rule: CfRule::Expression { formula: "A1>5".into(), style: Box::new(st) },
+        priority: 1,
+        stop_if_true: false,
+    });
+    let bytes = write_xlsx(&wb).unwrap();
+    let mut styles = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap().by_name("xl/styles.xml").unwrap().read_to_string(&mut styles).unwrap();
+    assert!(styles[styles.find("<dxfs").unwrap()..].contains("<protection locked=\"1\" hidden=\"0\"/>"), "{styles}");
+    let (back, _) = read_xlsx(&bytes).unwrap();
+    assert_eq!(back.sheet(0).unwrap().cond_formats, wb.sheet(0).unwrap().cond_formats, "read back stating it");
+}
+
+/// A formula the file marks dynamic (`cm`) is saved dynamic again, also when the writer's own
+/// analysis would not mark it (WHIQ item 30, blind review: a name chain past the analysis' depth
+/// lost its mark and Excel then intersected it).
+#[test]
+fn a_formula_marked_dynamic_in_the_file_stays_dynamic() {
+    let body = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" cm="1"><f>SUM(A1:A3)</f><v>1</v></c><c r="C1"><f>SUM(A1:A3)</f><v>1</v></c></row></sheetData>"#;
+    let (wb, _) = read_xlsx(&super::minimal(body, &[], "", "")).unwrap();
+    let (xml, _) = sheet1_xml(&write_xlsx(&wb).unwrap());
+    let cell = |r: &str| xml.split(&format!("<c r=\"{r}\"")).nth(1).and_then(|t| t.split("</c>").next()).unwrap_or_default().to_string();
+    assert!(cell("B1").contains("cm=\"1\""), "{xml}");
+    assert!(!cell("C1").contains("cm=\"1\""), "a legacy one stays legacy: {xml}");
+}
+
 /// A differential format's protection is written after its alignment and border (the CT_Dxf
 /// order: font, numFmt, fill, alignment, border, protection), both inline in an `x14:dxf` and in `styles.xml`, and reads back.
 #[test]
