@@ -1350,7 +1350,8 @@ fn a_subtraction_to_nearly_zero_is_zero_as_in_excel() {
     t.set("A3", "=0.3+(-0.1-0.2)");
     assert_eq!(t.num("A3"), 0.0);
     t.set("A4", "=1.0000000000001-1");
-    assert!((t.num("A4") - 1e-13).abs() < 1e-18, "a real difference stays: {}", t.num("A4"));
+    // (1.0000000000001 is stored as 1.0000000000000999…: the difference is the binary one, as Excel shows 9.99200722162641E-14)
+    assert_eq!(t.num("A4"), 1.0000000000001_f64 - 1.0, "a real difference stays");
     t.set("A5", "=0.1+0.2");
     assert_eq!(t.num("A5"), 0.1 + 0.2, "an addition of same-signed numbers is unchanged");
 }
