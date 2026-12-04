@@ -139,6 +139,10 @@ pub struct Out {
     pub kept: crate::passthrough::KeptOut,
     /// WHIQ: the table slicers to write and the tables' ids.
     pub slicer_plan: crate::slicers::Plan,
+    /// Number format ids assigned so far (inline `x14:dxf` formats); `styles.xml` adds the rest.
+    pub num_fmts: crate::styles::NumFmts,
+    /// Excel 2010 conditional format rules written so far (each needs a unique id).
+    pub x14_cf_rules: u32,
 }
 
 impl Out {
@@ -173,6 +177,12 @@ impl Out {
     pub fn default_type(&mut self, ext: &str, ct: &str) {
         self.defaults.entry(ext.to_string()).or_insert_with(|| ct.to_string());
     }
+}
+
+/// Id of the i-th Excel 2010 conditional format rule of the package (deterministic and unique,
+/// like [`person_guid`]).
+pub fn x14_cf_rule_guid(i: u32) -> String {
+    format!("{{00000000-0000-4000-8003-{i:012X}}}")
 }
 
 /// Id of the i-th person of `xl/persons/person.xml`: a GUID-shaped, deterministic id (the
@@ -257,6 +267,8 @@ pub fn write_xlsx_into<W: std::io::Write + std::io::Seek>(wb: &Workbook, kind: X
         cell_pictures: Default::default(),
         kept: Default::default(),
         slicer_plan: crate::slicers::plan(wb),
+        num_fmts: Default::default(),
+        x14_cf_rules: 0,
     };
     out.default_type("rels", "application/vnd.openxmlformats-package.relationships+xml");
     out.default_type("xml", "application/xml");
@@ -427,7 +439,7 @@ pub fn write_xlsx_into<W: std::io::Write + std::io::Seek>(wb: &Workbook, kind: X
     w.push_str("</workbook>");
 
     // Workbook-level parts.
-    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &pivots.number_formats(wb));
+    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &pivots.number_formats(wb), std::mem::take(&mut out.num_fmts));
     pivots.finish(wb, &mut out, &|code: &str| crate::tables::builtin_id(code).or_else(|| fmt_ids.get(code).copied()));
     out.part("xl/styles.xml", Some("application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"), styles.into_bytes());
     wb_rels.add("styles", "styles.xml");
