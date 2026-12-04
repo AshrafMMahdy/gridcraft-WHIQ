@@ -1055,6 +1055,147 @@ pub struct PivotTable {
     /// altText, …), attribute by attribute as the file had them, written back as read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub x14_options: Vec<(String, String)>,
+    /// WHIQ item 30 (upstream #284): where GETPIVOTDATA finds the report's value cells, as of the
+    /// last refresh. Shared between workbook clones, set on refresh and saved with the report; a
+    /// pivot read from a file builds it on first use, checked against the report it stored.
+    pub data_index: PivotLookup,
+}
+
+/// One value cell of a computed PivotTable report: the value field, the row and column items that
+/// locate it (fewer for subtotals, none for the grand total) and where the report shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PivotDataCell {
+    /// The value field's caption ("Sum of Sales").
+    pub data_field: String,
+    /// The value field's source column ("Sales").
+    pub source_col: String,
+    pub items: Vec<PivotItemRef>,
+    /// Row and column of the cell, counted from the report's top-left cell.
+    pub row: u32,
+    pub col: u32,
+}
+
+/// A row or column field item: the field's source column, the item's label and its value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PivotItemRef {
+    pub field: String,
+    pub label: String,
+    pub value: gridcraft_core::Value,
+}
+
+/// Builds a PivotTable's value cells from its source (`sheet` is the pivot's sheet). The engine sets
+/// it; the model can't compute reports.
+pub type PivotIndexer = fn(&crate::Workbook, usize, &PivotTable) -> Result<Vec<PivotDataCell>, String>;
+pub static PIVOT_INDEXER: std::sync::OnceLock<PivotIndexer> = std::sync::OnceLock::new();
+
+fn pivot_norm(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+/// One part of a lookup key: length-prefixed, so no label text can imitate a separator.
+fn key_part(out: &mut String, s: &str) {
+    out.push_str(&s.len().to_string());
+    out.push(':');
+    out.push_str(s);
+}
+
+/// The lookup key of a value field with field/item labels (names ignore case and outer blanks).
+/// Each item is `(field, label, is_bool)`: a Boolean item and a text item with the same label are
+/// different items.
+pub fn pivot_key(data_field: &str, items: &[(&str, &str, bool)]) -> String {
+    let mut parts: Vec<String> = items
+        .iter()
+        .map(|(f, l, b)| {
+            let mut p = String::new();
+            key_part(&mut p, &pivot_norm(f));
+            key_part(&mut p, &pivot_norm(l));
+            p.push(if *b { 'b' } else { 't' });
+            p
+        })
+        .collect();
+    parts.sort_unstable();
+    let mut key = String::new();
+    key_part(&mut key, &pivot_norm(data_field));
+    key.push_str(&parts.len().to_string());
+    key.push('|');
+    for p in parts {
+        key.push_str(&p);
+    }
+    key
+}
+
+#[derive(Default)]
+struct LookupInner {
+    cells: std::sync::OnceLock<Vec<PivotDataCell>>,
+    keys: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
+}
+
+/// A PivotTable's GETPIVOTDATA index. Clones share it, so workbook clones per command stay cheap
+/// however large the report is. The cells are set on refresh or on first use; their hash is built
+/// on the first lookup.
+#[derive(Clone, Default)]
+pub struct PivotLookup(std::sync::Arc<LookupInner>);
+
+impl PivotLookup {
+    /// The value cells, if they were set.
+    pub fn cells(&self) -> Option<&[PivotDataCell]> {
+        self.0.cells.get().map(Vec::as_slice)
+    }
+
+    /// Sets the value cells (the first set wins) and returns them.
+    pub fn set_cells(&self, cells: Vec<PivotDataCell>) -> &[PivotDataCell] {
+        self.0.cells.get_or_init(|| cells)
+    }
+
+    /// The cell with this value field and exactly these items, by hash.
+    pub fn find(&self, data_field: &str, items: &[(&str, &str, bool)]) -> Option<&PivotDataCell> {
+        let cells = self.0.cells.get()?;
+        let keys = self.0.keys.get_or_init(|| {
+            let mut m = std::collections::HashMap::with_capacity(cells.len());
+            for (i, c) in cells.iter().enumerate() {
+                let items: Vec<(&str, &str, bool)> =
+                    c.items.iter().map(|it| (it.field.as_str(), it.label.as_str(), matches!(it.value, gridcraft_core::Value::Bool(_)))).collect();
+                m.entry(pivot_key(&c.data_field, &items)).or_insert(i);
+                m.entry(pivot_key(&c.source_col, &items)).or_insert(i);
+            }
+            m
+        });
+        keys.get(&pivot_key(data_field, items)).and_then(|i| cells.get(*i))
+    }
+}
+
+impl std::fmt::Debug for PivotLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PivotLookup({} cells)", self.cells().map_or(0, <[PivotDataCell]>::len))
+    }
+}
+
+/// Saved as the list of value cells (or nothing before the first refresh); the hash is rebuilt. An
+/// empty list is never saved: it is no index, and restoring one would lock the shared lookup
+/// against the lazy rebuild a reopened workbook needs.
+impl Serialize for PivotLookup {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.cells().filter(|cells| !cells.is_empty()).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for PivotLookup {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let l = PivotLookup::default();
+        if let Some(cells) = Option::<Vec<PivotDataCell>>::deserialize(d)?
+            && !cells.is_empty()
+        {
+            l.set_cells(cells);
+        }
+        Ok(l)
+    }
+}
+
+/// The index is a cache, not part of a PivotTable's identity.
+impl PartialEq for PivotLookup {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A calculated field: a formula over other fields (`=Sales*0.1`, `='Unit Price'*Units`). As in
@@ -1092,6 +1233,7 @@ impl Default for PivotTable {
             cache_group: None,
             hidden_items: vec![],
             x14_options: vec![],
+            data_index: PivotLookup::default(),
         }
     }
 }
