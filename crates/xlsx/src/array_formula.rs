@@ -226,6 +226,7 @@ fn atomic(e: &Expr) -> bool {
 /// in full unless names, or levels the parser does not count (postfix `%` and `#`), take it
 /// deeper; one that is not keeps its legacy reading ([`legacy`]). Operator chains do not count
 /// (see [`Legacy::binary`]).
+// AGREED LIMIT (owner, 2026-11-28; this use 2026-12-04): 256 levels — the formula parser's own agreed limit, which a formula that parses never passes — why: item 26 rule 6 (the parser recurses; Excel allows 64) — necessary because the analysis recurses as the parser does.
 const MAX_DEPTH: usize = 256;
 
 struct Legacy<'a> {
@@ -267,6 +268,7 @@ impl<'a> Legacy<'a> {
             wb,
             at,
             functions,
+            // AGREED LIMIT (owner, 2026-12-04): 16,384 nodes — the analysis of one formula and the names it reaches stops there and the formula keeps its legacy reading — why: Excel's own internal formula size is 16,384 bytes (Microsoft, Excel specifications and limits) and a formula within its 8,192 characters never reaches it; only chains of names can — necessary because names may refer to names without end.
             remaining: 16384,
             locals: Vec::new(),
             names: HashMap::new(),
