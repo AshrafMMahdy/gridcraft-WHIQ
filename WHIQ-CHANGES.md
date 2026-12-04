@@ -1221,3 +1221,24 @@ listed with the desktop app only, as before.
 - `open` of an .xltx or .xltm says what a save would drop (`would_drop`), as for .xlsx and .xlsm: the check skipped templates.
 - Test: the contract's `open_says_what_a_save_would_drop` opens plain .xltx / .xltm templates (nothing to say) and the what-if
   workbook as an .xltx (fixture `pivot-whatif.xltx`, made by `make_pivot_whatif.py`): its pivotChanges are named.
+
+## Item 30: upstream fixes taken, and faults of ours fixed (2026-12-04)
+
+- Upstream picks and ports: a formula's text constant over 255 characters saved as constants joined (#3673); B1/B2 calendar
+  prefixes, Hijri dates (#1918); a subtraction within Excel's 15 significant digits of zero is 0; `!` kept in a table column name
+  (c39d2ad1); lookups and SORT/SORTBY/Data > Sort compare numbers exactly, as Excel (d1769570, ee9060fa); Excel 2010 conditional
+  formats read and written (#717); GETPIVOTDATA (#284, with this fork's report index, its 126 field/item pairs marked as a necessary
+  limit under item 26 rule 6) and PivotTables moving with inserted and deleted rows and columns (a6aa53cb).
+- A CSV in Windows-1256 reads as Arabic, the code page told from its bytes (owner: detect from the bytes).
+- Legacy formulas (upstream #417, ca39b5ab, ported): a formula saved without dynamic-array metadata (`cm`) opens with Excel's implicit
+  `@` where Excel intersects, calculates like Excel, and is saved back without the implied `@` and without `cm`. The function facts
+  come from the engine through `gridcraft_xlsx::set_functions` (`engine::io::XLSX_FUNCTIONS`: built in = what the calculator knows,
+  its special functions included), which replaces this fork's `set_function_oracle`; `read_xlsx_with`/`write_xlsx_with` take them
+  explicitly. This fork's reader collects the legacy cells while reading and rewrites them a sheet at a time after the names, a sheet
+  the read put on disk going back to disk after; a name's formula is read as a cell formula (this fork has no top-level-comma union
+  for names, upstream #728). Upstream's numbers in the analysis (16384 nodes, depth 256) come as upstream wrote them.
+- Behaviour taken from upstream over this fork's v0.7.6 rule: a function GridCraft does not know is what Excel treats as a
+  user-defined function, which may return an array, so `=VLOKUP(A1,A1:B2,2,FALSE)` typed without `@` is saved as a dynamic-array
+  formula (`cm`), and `=@VLOKUP(…)` as a plain one; its range argument is still not taken for a single value (the v0.7.6 fault).
+  Test: `an_unknown_function_is_saved_as_excel_saves_a_user_defined_one`.
+- Release: the fonts come from this fork's `craft-fonts` branch (storytold/craft-fonts 4391305, tree 93881ff, checked at build).

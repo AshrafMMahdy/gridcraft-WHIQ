@@ -610,6 +610,11 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
     }
     let dynamic = c.attr("cm").is_some();
     let formula = c.child("f").and_then(|f| read_formula(cx, st, f, pos, dynamic));
+    // A formula without dynamic-array metadata is a legacy formula, unless entered as a
+    // Ctrl+Shift+Enter array (upstream #417; parsed when it is rewritten, not here).
+    if !dynamic && formula.as_ref().is_some_and(|f| f.array.is_none()) {
+        cx.legacy_formulas.push(pos);
+    }
     let value = if formula.is_none() && st.dynamic.iter().any(|r| r.contains(pos) && r.start != pos) { Value::Empty } else { value };
     // WHIQ: the model keeps the formula's text, not its parse (it parses again on use).
     sheet.cells.set(pos, Cell { value, formula: formula.map(|f| Arc::new(f.without_parse())), style });

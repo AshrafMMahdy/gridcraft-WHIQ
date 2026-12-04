@@ -112,6 +112,8 @@ enum PartData {
 }
 
 pub struct Out {
+    /// Decides which formulas need dynamic-array metadata.
+    pub functions: crate::FunctionInfo,
     parts: Vec<(String, PartData)>,
     /// WHIQ: worksheets compressed row by row as they are written.
     staging: crate::package::Staging,
@@ -230,15 +232,20 @@ fn check_sheet_names(wb: &Workbook) -> Result<(), IoError> {
     Ok(())
 }
 
-pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
+pub fn write_xlsx(wb: &Workbook, kind: XlsxKind, functions: crate::FunctionInfo) -> Result<Vec<u8>, IoError> {
     let mut cur = std::io::Cursor::new(Vec::new());
-    write_xlsx_into(wb, kind, &mut cur)?;
+    write_xlsx_into(wb, kind, &mut cur, functions)?;
     Ok(cur.into_inner())
 }
 
 /// WHIQ: [`write_xlsx`] straight into `w` (a file). Worksheets are compressed row by row as they
 /// are written, so neither their XML nor the package is ever held whole in memory.
-pub fn write_xlsx_into<W: std::io::Write + std::io::Seek>(wb: &Workbook, kind: XlsxKind, sink: &mut W) -> Result<(), IoError> {
+pub fn write_xlsx_into<W: std::io::Write + std::io::Seek>(
+    wb: &Workbook,
+    kind: XlsxKind,
+    sink: &mut W,
+    functions: crate::FunctionInfo,
+) -> Result<(), IoError> {
     if wb.sheets.is_empty() {
         return Err(IoError::Format("a workbook needs at least one sheet".into()));
     }
@@ -264,6 +271,7 @@ pub fn write_xlsx_into<W: std::io::Write + std::io::Seek>(wb: &Workbook, kind: X
         table_id: 0,
         dynamic_arrays: false,
         needs_calc: false,
+        functions,
         cell_pictures: Default::default(),
         kept: Default::default(),
         slicer_plan: crate::slicers::plan(wb),

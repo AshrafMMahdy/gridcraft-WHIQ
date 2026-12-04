@@ -30,6 +30,9 @@ pub struct Ctx<'a> {
     pub cell_pictures: Vec<Option<Arc<CellPicture>>>,
     /// x14 conditional-format ids of the current sheet's data bars, with the index of the rule in `cond_formats`.
     pub cf_ext_ids: Vec<(String, usize)>,
+    /// Cells of the worksheet being read whose formulas lack dynamic-array metadata (legacy
+    /// formulas, evaluated with implicit intersection), collected per sheet.
+    pub legacy_formulas: Vec<gridcraft_core::CellRef>,
     /// WHIQ: slicers read from the sheets, their drawing frames (sheet, name, anchor) and the
     /// tables' ids in the file (id, table name), tied together after the sheets ([`crate::slicers`]).
     pub slicers: Vec<crate::slicers::Pending>,
@@ -79,17 +82,17 @@ pub fn find_rel<'r>(rels: &'r [Rel], kind: &str) -> Option<&'r Rel> {
     rels.iter().find(|r| r.kind == kind)
 }
 
-pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
-    read_package(Package::open(bytes)?)
+pub fn read_xlsx(bytes: &[u8], functions: crate::FunctionInfo) -> Result<(Workbook, ReadReport), IoError> {
+    read_package(Package::open(bytes)?, functions)
 }
 
 /// WHIQ: [`read_xlsx`] straight from the file: the file is never read whole, and each sheet
 /// streams from the zip.
-pub fn read_xlsx_file(file: std::fs::File) -> Result<(Workbook, ReadReport), IoError> {
-    read_package(Package::open_file(file)?)
+pub fn read_xlsx_file(file: std::fs::File, functions: crate::FunctionInfo) -> Result<(Workbook, ReadReport), IoError> {
+    read_package(Package::open_file(file)?, functions)
 }
 
-fn read_package(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
+fn read_package(pkg: Package<'_>, functions: crate::FunctionInfo) -> Result<(Workbook, ReadReport), IoError> {
     let mut cx = Ctx {
         pkg,
         report: ReadReport::default(),
@@ -104,6 +107,7 @@ fn read_package(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
         num_fmts: Default::default(),
         cell_pictures: vec![],
         cf_ext_ids: vec![],
+        legacy_formulas: vec![],
         slicers: vec![],
         slicer_frames: vec![],
         table_file_ids: vec![],
@@ -245,6 +249,9 @@ fn read_package(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
 
     // Sheets. `file_to_model[i]` maps the i-th <sheet> to a model sheet index.
     let mut file_to_model: Vec<Option<usize>> = vec![];
+    // Legacy formula cells per model sheet, rewritten once names and tables are known; the sheets the read put on disk.
+    let mut legacy_formulas: Vec<(usize, Vec<gridcraft_core::CellRef>)> = vec![];
+    let mut spilled: Vec<usize> = vec![];
     let mut pivot_caches = crate::pivot::CachesIn::new(&wb_xml, &wb_rels);
     // WHIQ: a workbook whose worksheets would fill a good share of the memory budget keeps the cells
     // of its plain worksheets in the file until they are looked at, and writes the others to disk
@@ -271,6 +278,7 @@ fn read_package(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
             continue;
         }
         let name = unique_name(&wb, &name, i);
+        cx.legacy_formulas.clear();
         let lazy_part = lazy.as_ref().filter(|_| cx.pkg.part_size(&rel.target).is_some_and(|n| n >= LAZY_MIN_PART));
         // A sheet read whole needs the shared strings; one that may stay on disk is scanned for
         // everything but its cells first and needs them only if it turns out to have to be read.
@@ -296,9 +304,11 @@ fn read_package(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => {
                 cx.warn(format!("sheet \"{name}\" could not be read: {e}"));
+                cx.legacy_formulas.clear();
                 Sheet::new(name.clone())
             }
         };
+        legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
             Ok(p) => sheet.pivots = p,
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
@@ -323,7 +333,10 @@ fn read_package(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
             if resident > gridcraft_core::memory::budget() / 2 {
                 let bytes = sheet.cells.resident_bytes();
                 match sheet.cells.spill() {
-                    Ok(true) => resident = resident.saturating_sub(bytes),
+                    Ok(true) => {
+                        resident = resident.saturating_sub(bytes);
+                        spilled.push(wb.sheets.len());
+                    }
                     Ok(false) => {}
                     Err(e) => cx.warn(format!("sheet \"{}\" stays in memory, it could not be written to disk: {e}", sheet.name)),
                 }
@@ -456,6 +469,20 @@ fn read_package(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
     crate::passthrough::fingerprint_kept_charts(&mut wb);
     // Calls of LAMBDA names are spelled like the names (the parser upper-cases them).
     wb.apply_name_call_case();
+    // Legacy formulas read as dynamic-array formulas with Excel's implicit `@` (upstream #417), a sheet at a time: one
+    // the read put on disk is read back for it and goes back to disk after (WHIQ: never every sheet in memory at once).
+    for (si, cells) in legacy_formulas {
+        if cells.is_empty() {
+            continue;
+        }
+        crate::array_formula::apply_legacy(&mut wb, vec![(si, cells)], functions);
+        if spilled.contains(&si)
+            && let Some(sheet) = wb.sheet_mut(si)
+            && let Err(e) = sheet.cells.spill()
+        {
+            cx.warn(format!("sheet \"{}\" stays in memory, it could not be written to disk: {e}", sheet.name));
+        }
+    }
     wb.styles = cx.styles;
     Ok((wb, cx.report))
 }

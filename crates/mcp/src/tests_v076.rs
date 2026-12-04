@@ -336,17 +336,27 @@ fn formula_writes_say_what_happened() {
 }
 
 #[test]
-fn an_unknown_function_is_saved_as_a_plain_formula() {
+fn an_unknown_function_is_saved_as_excel_saves_a_user_defined_one() {
+    // WHIQ item 30 (upstream #417): a function GridCraft does not know is what Excel treats as a
+    // user-defined function: it takes its range argument whole, and its result may be an array, so
+    // typed without `@` it is a dynamic-array formula (`cm`), and with `@` a plain one, as Excel
+    // saves them (Excel shows a legacy file's `=MYUDF(A1:A3)` as `=@MYUDF(A1:A3)`).
     let mut s = server();
     ok(&mut s, "new", json!({}));
     ok(&mut s, "write_range", json!({"range": "A1", "values": [[1, 2], [3, 4]]}));
     ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C1", "input": "=VLOKUP(A1,A1:B2,2,FALSE)"}}));
     ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C2", "input": "=SQRT(A1:A2)"}}));
+    ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C3", "input": "=@VLOKUP(A1,A1:B2,2,FALSE)"}}));
     let out = dir().join("unknown-fn.xlsx");
     save(&mut s, &out);
     let x = part(&out, "xl/worksheets/sheet1.xml");
-    let c1 = x.split("<c r=\"C1\"").nth(1).and_then(|t| t.split("</c>").next()).unwrap_or_default().to_string();
-    assert!(!c1.contains("cm=\"1\"") && !c1.contains("t=\"array\""), "C1: {c1}");
+    let cell = |r: &str| x.split(&format!("<c r=\"{r}\"")).nth(1).and_then(|t| t.split("</c>").next()).unwrap_or_default().to_string();
+    let c1 = cell("C1");
+    assert!(c1.contains("cm=\"1\""), "C1: {c1}");
+    // Its range argument is not taken for a single value: no `@` is written into it.
+    assert!(c1.contains("VLOKUP(A1,A1:B2,2,FALSE)") && !c1.contains("SINGLE"), "C1: {c1}");
+    let c3 = cell("C3");
+    assert!(!c3.contains("cm=\"1\"") && !c3.contains("t=\"array\"") && c3.contains("<f>VLOKUP(A1,A1:B2,2,FALSE)</f>"), "C3: {c3}");
     // A known function that intersects a range is still a dynamic-array formula, as Excel saves it.
     let c2 = x.split("<c r=\"C2\"").nth(1).and_then(|t| t.split("</c>").next()).unwrap_or_default().to_string();
     assert!(c2.contains("cm=\"1\""), "C2: {c2}");

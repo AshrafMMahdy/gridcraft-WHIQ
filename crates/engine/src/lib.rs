@@ -297,8 +297,8 @@ pub struct Session {
 
 impl Session {
     pub fn new() -> Session {
-        // WHIQ: the file writer tells built-in functions from unknown ones by the registry.
-        gridcraft_xlsx::set_function_oracle(gridcraft_calc::is_known_function);
+        // WHIQ: the XLSX reader and writer take their function facts from the library (legacy formulas, upstream #417).
+        gridcraft_xlsx::set_functions(io::XLSX_FUNCTIONS);
         // GETPIVOTDATA builds a read file's report index through the engine (WHIQ item 30).
         let _ = gridcraft_model::PIVOT_INDEXER.set(pivot::index_cells);
         Session::default()

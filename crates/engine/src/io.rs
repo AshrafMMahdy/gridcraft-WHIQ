@@ -7,6 +7,14 @@ use gridcraft_model::{Sheet, Workbook};
 
 use crate::{EngineError, Result};
 
+/// The function library's answers to what the XLSX reader and writer need to know about functions
+/// (which names are built in, which parameters take a single value) (upstream #417). Built in: what
+/// the calculator knows, its special functions included.
+pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::FunctionInfo {
+    is_builtin: gridcraft_calc::is_known_function,
+    is_scalar_arg: |name, i| gridcraft_functions::lookup(name).is_none_or(|s| s.is_scalar_arg(i)),
+};
+
 /// File formats GridCraft reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {

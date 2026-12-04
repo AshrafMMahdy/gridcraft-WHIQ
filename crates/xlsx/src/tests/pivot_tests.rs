@@ -82,6 +82,7 @@ fn workbook() -> Workbook {
     let mut report = Sheet::new("Report");
     // Pivot 1: tabular, page filter, custom and built-in value formats, collapsed item.
     let p1 = PivotTable {
+        data_index: Default::default(),
         id: 1,
         name: "Sales by Region".into(),
         source: "Data!$A$1:$F$9".into(),
@@ -123,6 +124,7 @@ fn workbook() -> Workbook {
     // Pivot 2: table source, date grouping on two levels, show-values-as, multi-select page
     // filter and a hidden-items filter on a column field.
     let p2 = PivotTable {
+        data_index: Default::default(),
         id: 2,
         name: "Trend".into(),
         source: "SalesTbl".into(),
