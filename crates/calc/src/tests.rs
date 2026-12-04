@@ -1497,6 +1497,8 @@ fn a_subtraction_to_nearly_zero_is_zero_as_in_excel() {
     assert_eq!(t.num("A4"), 1.0000000000001_f64 - 1.0, "a real difference stays");
     t.set("A5", "=0.1+0.2");
     assert_eq!(t.num("A5"), 0.1 + 0.2, "an addition of same-signed numbers is unchanged");
+}
+
 /// Sorting and ranking compare numbers exactly while `=` and COUNTIF compare them at 15
 /// significant digits. Every expectation was observed in Excel 365 with these fixtures
 /// (`=0.1+0.2` is 0.30000000000000004): 0.3 sorts first whatever the input order.
