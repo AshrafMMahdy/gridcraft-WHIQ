@@ -299,6 +299,8 @@ impl Session {
     pub fn new() -> Session {
         // WHIQ: the file writer tells built-in functions from unknown ones by the registry.
         gridcraft_xlsx::set_function_oracle(gridcraft_calc::is_known_function);
+        // GETPIVOTDATA builds a read file's report index through the engine (WHIQ item 30).
+        let _ = gridcraft_model::PIVOT_INDEXER.set(pivot::index_cells);
         Session::default()
     }
     pub fn documents(&self) -> &[DocState] {

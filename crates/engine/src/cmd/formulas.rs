@@ -189,6 +189,12 @@ pub fn function_list() -> Vec<Json> {
         ("BYCOL", "Logical", "BYCOL(array, lambda)", "Applies a LAMBDA to each column."),
         ("MAKEARRAY", "Logical", "MAKEARRAY(rows, cols, lambda)", "Builds an array from a LAMBDA."),
         ("CELL", "Information", "CELL(info_type, [reference])", "Information about a cell."),
+        (
+            "GETPIVOTDATA",
+            "Lookup",
+            "GETPIVOTDATA(data_field, pivot_table, [field1, item1], ...)",
+            "A value from a PivotTable report, by value field and items.",
+        ),
         ("ISREF", "Information", "ISREF(value)", "TRUE for references."),
         ("ISFORMULA", "Information", "ISFORMULA(reference)", "TRUE when the cell has a formula."),
         ("FORMULATEXT", "Lookup", "FORMULATEXT(reference)", "The formula of a cell as text."),

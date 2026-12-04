@@ -887,6 +887,7 @@ impl<'h> Evaluator<'h> {
             "INDEX" => self.index(args),
             "XLOOKUP" => self.xlookup(args),
             "CELL" => self.cell_info(args),
+            "GETPIVOTDATA" => self.getpivotdata(args),
             "TRIMRANGE" => self.trimrange(args),
             "SUBTOTAL" | "AGGREGATE" => self.subtotal(name, args),
             "TEXT" => {
@@ -1963,6 +1964,23 @@ pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
             dynamic = true
         }
         Expr::Name(_) | Expr::Struct(_) => dynamic = true,
+        // GETPIVOTDATA reads the report cells, so it depends on the whole report its reference
+        // points into; any other reference is dynamic (WHIQ item 30, upstream #284).
+        Expr::Call(n, args) if n == "GETPIVOTDATA" => match args.get(1) {
+            Some(Expr::Ref(r)) => {
+                let si = match &r.sheet {
+                    SheetSel::Current => Some(sheet),
+                    SheetSel::Named(name) => wb.sheet_index(name),
+                    SheetSel::Span(..) => None,
+                };
+                let report = si.and_then(|i| wb.sheet(i)).and_then(|sh| sh.pivots.iter().find_map(|p| p.last_range.filter(|lr| lr.intersects(&r.range()))));
+                match report {
+                    Some(lr) => push(&mut out, r, lr),
+                    None => dynamic = true,
+                }
+            }
+            _ => dynamic = true,
+        },
         Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => dynamic = true,
         // A range ending in a function's result (`A1:INDEX(B1:B9,n)`) covers the cells between
         // the references inside it, not only those references.
@@ -2005,6 +2023,7 @@ fn is_special(n: &str) -> bool {
             | "INDIRECT"
             | "INDEX"
             | "CELL"
+            | "GETPIVOTDATA"
             | "TRIMRANGE"
             | "SUBTOTAL"
             | "AGGREGATE"
@@ -2043,6 +2062,7 @@ pub const SPECIAL_FUNCTIONS: &[&str] = &[
     "INDIRECT",
     "INDEX",
     "CELL",
+    "GETPIVOTDATA",
     "TRIMRANGE",
     "SUBTOTAL",
     "AGGREGATE",

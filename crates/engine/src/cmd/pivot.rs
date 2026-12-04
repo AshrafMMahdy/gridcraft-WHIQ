@@ -2401,4 +2401,94 @@ mod tests {
         assert_eq!(l[0]["anchor"], "A3");
         s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
     }
+
+    // WHIQ item 30 (upstream #284): GETPIVOTDATA.
+    #[test]
+    fn getpivotdata_reads_the_report() {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"rows": ["Region"], "columns": ["Product"], "values": ["Sales"]})).unwrap();
+        assert_eq!(pt(&s).last_range.unwrap().a1(), "A3:E8");
+        let gp = |s: &mut Session, cell: &str, f: &str| {
+            s.execute("cell.set", json!({"cell": cell, "input": f})).unwrap();
+            val(s, cell)
+        };
+        // Item cell, row subtotal by any cell of the report, grand total; names and items ignore case.
+        assert_eq!(gp(&mut s, "G1", r#"=GETPIVOTDATA("Sales",$A$3,"Region","East","Product","Apples")"#), Value::Number(160.0));
+        assert_eq!(gp(&mut s, "G2", r#"=GETPIVOTDATA("sales",C6,"region","east")"#), Value::Number(415.0));
+        assert_eq!(gp(&mut s, "G3", r#"=GETPIVOTDATA("Sum of Sales",A3)"#), Value::Number(TOTAL));
+        assert_eq!(gp(&mut s, "G4", r#"=GETPIVOTDATA("Sales",A3,"Product","Pears")"#), Value::Number(270.0));
+        // Not in the report: unknown item, value field, field, unpaired field, not a pivot cell.
+        for (cell, f) in [
+            ("H1", r#"=GETPIVOTDATA("Sales",A3,"Region","South")"#),
+            ("H2", r#"=GETPIVOTDATA("Units",A3)"#),
+            ("H3", r#"=GETPIVOTDATA("Sales",A3,"Date","East")"#),
+            ("H4", r#"=GETPIVOTDATA("Sales",A3,"Region")"#),
+            ("H5", r#"=GETPIVOTDATA("Sales",Z99)"#),
+            ("H6", r#"=GETPIVOTDATA("Sales",A3,"Region","East","Region","East")"#),
+        ] {
+            assert_eq!(gp(&mut s, cell, f), Value::Error(CellError::Ref), "{f}");
+        }
+        assert_eq!(gp(&mut s, "H7", r#"=GETPIVOTDATA("Sales",A3,"Region",NA())"#), Value::Error(CellError::NA));
+        // A refresh after a source edit updates the result.
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("cell.set", json!({"cell": "E2", "input": "1100"})).unwrap();
+        s.execute("data.refreshAll", json!({})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
+        assert_eq!(val(&s, "G1"), Value::Number(1160.0));
+        // Opening a saved workbook starts without an index (files don't carry it); the first
+        // GETPIVOTDATA builds it.
+        let wb = (*s.doc().unwrap().wb).clone();
+        let (back, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+        s.add_document(crate::DocState::new(back, None, "Reopened".into()));
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(d.wb.sheet_index("Sheet2").unwrap()).unwrap();
+        assert!(sh.pivots.first().unwrap().data_index.cells().is_some());
+        assert_eq!(sh.value(CellRef::parse("G1").unwrap()), Value::Number(1160.0));
+        assert_eq!(sh.value(CellRef::parse("G3").unwrap()), Value::Number(TOTAL + 1000.0));
+    }
+
+    #[test]
+    fn getpivotdata_reads_the_displayed_report() {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
+        // The source changes after the last refresh, then the workbook is saved and reopened:
+        // the report still shows the old numbers, and the formula agrees with the cell.
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("cell.set", json!({"cell": "E2", "input": "1100"})).unwrap();
+        let wb = (*s.doc().unwrap().wb).clone();
+        let (back, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+        s.add_document(crate::DocState::new(back, None, "Reopened".into()));
+        s.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
+        let r = pt(&s).last_range.unwrap();
+        let at = r.start.a1();
+        s.execute("cell.set", json!({"cell": "K1", "input": format!(r#"=GETPIVOTDATA("Sales",{at},"Region","East")"#)})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(d.wb.sheet_index("Sheet2").unwrap()).unwrap();
+        let east = (r.start.row..=r.end.row).find(|row| sh.value(CellRef::new(*row, r.start.col)) == Value::Text("East".into())).unwrap();
+        let shown = sh.value(CellRef::new(east, r.start.col + 1));
+        assert_eq!(shown, Value::Number(415.0));
+        assert_eq!(val(&s, "K1"), shown);
+    }
+
+    /// WHIQ item 30: a row inserted above a report moves the PivotTable with its cells, and one
+    /// inserted inside it moves GETPIVOTDATA's value cells, so the lookup still reads its item.
+    #[test]
+    fn getpivotdata_follows_rows_inserted_above_and_inside_the_report() {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
+        let at = pt(&s).last_range.unwrap().start.a1();
+        s.execute("cell.set", json!({"cell": "K1", "input": format!(r#"=GETPIVOTDATA("Sales",{at},"Region","West")"#)})).unwrap();
+        let before = val(&s, "K1");
+        assert!(matches!(before, Value::Number(_)), "{before:?}");
+        let r0 = pt(&s).last_range.unwrap();
+        s.execute("home.insertRows", json!({"rows": "1:2"})).unwrap();
+        let r1 = pt(&s).last_range.unwrap();
+        assert_eq!((r1.start.row, r1.end.row), (r0.start.row + 2, r0.end.row + 2), "the report moved with its cells");
+        // (the formula moved too: K1 is K3 now)
+        assert_eq!(val(&s, "K3"), before);
+        // (a row inside the report: below its first two rows; rows are 1-based in the command)
+        let inside = r1.start.row + 3;
+        s.execute("home.insertRows", json!({"rows": format!("{inside}:{inside}")})).unwrap();
+        assert_eq!(val(&s, "K3"), before, "a row inserted inside the report moves the value cells too");
+    }
 }
