@@ -138,7 +138,12 @@ pub(crate) fn chart_json(c: &gridcraft_model::Chart) -> Json {
         .enumerate()
         .map(|(i, s)| {
             let (k, ks) = chart_type_name(series_kind(c, i));
-            json!({"index": i + 1, "name": s.name, "kind": k, "subtype": ks, "values": s.values, "categories": s.categories,
+            // WHIQ (item 63 review): the name as chart.setSeries takes it back — text as written, a cell after "="
+            let name = s.name.as_deref().map(|n| match n.trim().strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+                Some(lit) => lit.replace("\"\"", "\""),
+                None => format!("={n}"),
+            });
+            json!({"index": i + 1, "name": name, "kind": k, "subtype": ks, "values": s.values, "categories": s.categories,
                    "axis": if s.secondary { "secondary" } else { "primary" }})
         })
         .collect();

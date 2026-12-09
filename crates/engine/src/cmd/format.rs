@@ -998,7 +998,7 @@ fn line_targets(s: &Session, p: &Json, rows: bool) -> Result<Vec<(u32, u32)>> {
         return t
             .split(',')
             .map(|part| {
-                let r = RangeRef::parse(part).ok_or_else(|| bad(key, format!("not a range: {part}")))?;
+                let r = super::line_span(s, key, part)?;
                 Ok(if rows { (r.start.row, r.end.row) } else { (r.start.col, r.end.col) })
             })
             .collect();
@@ -1126,17 +1126,20 @@ fn autofit_rows(s: &mut Session, p: &Json) -> Result<Json> {
     let lines = line_targets(s, p, true)?;
     edit(s, |cx| {
         let si = cx.sheet_index();
+        // WHIQ (item 63 review): every row of the span with a height of its own is reset and shown (the rows' own entries, so no
+        // count bounds it), and the rows up to the last that holds cells are fitted (a row with none keeps the default height):
+        // rows past the first 100,001 of a span were left as they were without a word
+        let last = cx.wb.sheet(si).and_then(|sh| sh.used_range()).map(|u| u.end.row);
         for (a, b) in lines {
-            let b = b.min(a + 100_000);
             if let Some(sh) = cx.wb.sheet_mut(si) {
-                for r in a..=b {
-                    if let Some(e) = sh.rows.get_mut(&r) {
-                        e.custom = false;
-                        e.hidden = false;
-                    }
+                for (_, e) in sh.rows.range_mut(a..=b) {
+                    e.custom = false;
+                    e.hidden = false;
                 }
             }
-            cx.fit_rows.extend((a..=b).map(|r| (si, r)));
+            if let Some(last) = last.filter(|l| *l >= a) {
+                cx.fit_rows.extend((a..=b.min(last)).map(|r| (si, r)));
+            }
         }
         cx.structural = true; // autofit reveals hidden rows: SUBTOTAL(10x) depends on it
         Ok(Json::Null)
@@ -1145,9 +1148,13 @@ fn autofit_rows(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn default_width(s: &mut Session, p: &Json) -> Result<Json> {
     let w = f64_param(p, "width").ok_or_else(|| bad("home.defaultWidth", "missing `width`"))?;
+    // WHIQ (item 63 review): refused outside Excel's range, as home.columnWidth (it was clamped without a word)
+    if !(0.0..=1800.0).contains(&w) {
+        return Err(EngineError::Other("Column width must be between 0 and 255 characters.".into()));
+    }
     edit(s, |cx| {
         let si = cx.sheet_index();
-        cx.sheet_mut(si)?.default_col_width = w.clamp(0.0, 1800.0) as f32;
+        cx.sheet_mut(si)?.default_col_width = w as f32;
         Ok(Json::Null)
     })
 }

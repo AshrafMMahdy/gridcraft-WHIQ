@@ -248,10 +248,11 @@ fn this_row_references_are_written_in_long_form() {
     assert_eq!(cell(&sheet, "B2").child("f").unwrap().text, "Data[[#This Row],[Input]]*2");
     let table = pkg.read_xml("xl/tables/table1.xml").unwrap().unwrap();
     let column = table.child("tableColumns").unwrap().kids("tableColumn").nth(1).unwrap();
-    assert_eq!(column.child("calculatedColumnFormula").unwrap().text, "[[#This Row],[Input]]*2");
+    // WHIQ (item 63 review): with the table's name, as Excel stores a calculated column's formula (it was written without)
+    assert_eq!(column.child("calculatedColumnFormula").unwrap().text, "Data[[#This Row],[Input]]*2");
     let (back, _) = read_xlsx(&bytes).unwrap();
     let sh = back.sheet(0).unwrap();
-    assert_eq!(sh.tables[0].columns[1].formula.as_deref(), Some("[@Input]*2"));
+    assert_eq!(sh.tables[0].columns[1].formula.as_deref(), Some("Data[@Input]*2"));   // (read back as its cells are)
     assert_eq!(sh.cell(at("B2")).unwrap().formula.as_ref().unwrap().text, "Data[@Input]*2");
 }
 

@@ -378,7 +378,9 @@ fn write_sheet_with(wb: &Workbook, si: usize, selected: bool, out: &mut Out, sin
             if legacy_cell.is_some() {
                 cell = legacy_cell.as_ref();
             }
-            write_cell(&mut s, *c, cell, sheet.cell_pictures.get(c), ov, ex, array.as_ref(), &sid, out);
+            // the table a formula cell sits in, for its structured references (item 63 review)
+            let table = cell.and_then(|x| x.formula.as_ref()).and_then(|_| sheet.tables.iter().find(|t| t.range.contains(*c))).map(|t| t.name.as_str());
+            write_cell(&mut s, *c, cell, sheet.cell_pictures.get(c), ov, ex, array.as_ref(), &sid, out, table);
         }
         s.push_str("</row>");
     }
@@ -746,6 +748,7 @@ fn write_cell(
     dynamic: Option<&RangeRef>,
     sid: &dyn Fn(gridcraft_model::StyleId) -> u32,
     out: &mut Out,
+    table: Option<&str>,
 ) {
     let style = cell.map(|x| sid(x.style)).unwrap_or(0);
     let _ = write!(s, "<c r=\"{}\"", c.a1());
@@ -788,7 +791,7 @@ fn write_cell(
         };
         s.push_str(t);
         s.push('>');
-        let text = esc(&crate::fmla::to_file(f));
+        let text = esc(&crate::fmla::to_file_in(f, table));
         match (f.array, dynamic) {
             (Some(r), _) => {
                 let _ = write!(s, "<f t=\"array\" ref=\"{}\">{text}</f>", r.a1());
@@ -1259,10 +1262,10 @@ fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> 
         }
         s.push('>');
         if let Some(f) = calc {
-            let _ = write!(s, "<calculatedColumnFormula>{}</calculatedColumnFormula>", esc(&text_to_file(f)));
+            let _ = write!(s, "<calculatedColumnFormula>{}</calculatedColumnFormula>", esc(&crate::fmla::text_to_file_in(f, Some(&t.name))));
         }
         if let Some(f) = custom {
-            let _ = write!(s, "<totalsRowFormula>{}</totalsRowFormula>", esc(&text_to_file(f)));
+            let _ = write!(s, "<totalsRowFormula>{}</totalsRowFormula>", esc(&crate::fmla::text_to_file_in(f, Some(&t.name))));
         }
         if let Some(x) = xml {
             let _ = write!(s, "<xmlColumnPr mapId=\"{}\" xpath=\"{}\"", x.map_id, esc_attr(&x.xpath));

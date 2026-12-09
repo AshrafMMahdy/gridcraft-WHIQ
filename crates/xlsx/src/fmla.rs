@@ -5,11 +5,34 @@ use gridcraft_formula::Expr;
 use gridcraft_model::Formula;
 
 /// Formula text for a file.
-pub fn to_file(f: &Formula) -> String {
+/// WHIQ (item 63 review): a cell's formula for a file, `table` the table the cell is in: a structured reference without a table name
+/// (`[@qty]`, `[[#This Row],[qty]]`) is written with it (`tbl_boq[[#This Row],[qty]]`), as Excel writes every one in a file —
+/// the in-table short form is how Excel shows it, not how it stores it.
+pub fn to_file_in(f: &Formula, table: Option<&str>) -> String {
     match f.expr() {
-        Some(e) => expr_to_file(e),
+        Some(e) => expr_to_file(qualify_struct(e, table)),
         None => f.text.clone(),
     }
+}
+
+/// [`text_to_file`] for formula text of the table `table` (its calculated columns, its totals): see [`to_file_in`].
+pub fn text_to_file_in(text: &str, table: Option<&str>) -> String {
+    let body = text.strip_prefix('=').unwrap_or(text);
+    match gridcraft_formula::parse(body) {
+        Ok(e) => expr_to_file(qualify_struct(e, table)),
+        Err(_) => body.to_string(),
+    }
+}
+
+fn qualify_struct(e: Expr, table: Option<&str>) -> Expr {
+    let Some(t) = table else { return e };
+    e.map(&mut |x| match x {
+        Expr::Struct(mut r) if r.table.is_empty() => {
+            r.table = t.to_string();
+            Expr::Struct(r)
+        }
+        x => x,
+    })
 }
 
 /// Arbitrary formula text (names, CF, validation) for a file. Unparseable text is kept.
@@ -173,6 +196,20 @@ pub fn from_file(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn to_file(f: &Formula) -> String {
+        to_file_in(f, None)
+    }
+
+    /// Item 63 review: a formula inside a table is saved with the table's name on its structured references, as Excel saves
+    /// them; one already named keeps its own; outside a table nothing changes.
+    #[test]
+    fn structured_references_in_a_table_are_saved_with_its_name() {
+        let f = Formula::new("[@qty]*[@rate]+SUM(Other[x])");
+        assert_eq!(to_file_in(&f, Some("tbl_boq")), "tbl_boq[[#This Row],[qty]]*tbl_boq[[#This Row],[rate]]+SUM(Other[x])");
+        assert_eq!(text_to_file_in("=[@qty]*2", Some("tbl_boq")), "tbl_boq[[#This Row],[qty]]*2");
+        assert_eq!(to_file(&Formula::new("A1*2")), "A1*2");
+    }
 
     /// NETWORKDAYS.INTL and WORKDAY.INTL are in the file format's own function list: saved without
     /// `_xlfn.` (LibreOffice gives #NAME? for the prefixed spelling), and the prefixed spelling of a

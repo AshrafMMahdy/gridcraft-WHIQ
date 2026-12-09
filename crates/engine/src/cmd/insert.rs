@@ -63,7 +63,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Chart",
             ["Insert", "Charts"],
             None,
-            "{range?: one block \"A1:D9\", or areas over the same rows or columns as Excel's selection of several (\"A1:A9,D1:D9\": the first the categories, each other a series), type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers|lines, title?, xTitle?, yTitle?, y2Title?, series?: [{type?, secondary?, name?, color?}] (by series order; a secondary series makes a dual-axis combo), at?: \"H2\", width?, height?, scatter only: line?: bool, markers?: bool, lineWidth?: pt, color?: \"#RRGGBB\"}",
+            "{range?: one block \"A1:D9\", or areas over the same rows or columns as Excel's selection of several (\"A1:A9,D1:D9\": the first the categories, each other a series), sheet?: the sheet the chart goes on when the range is on another (default: the range's sheet), type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers|lines, title?, xTitle?, yTitle?, y2Title?, series?: [{type?, secondary?, name?: text, or \"=Sheet1!$B$1\" for a cell, color?}] (by series order; a secondary series makes a dual-axis combo), at?: \"H2\", width?, height?, scatter only: line?: bool, markers?: bool, lineWidth?: pt, color?: \"#RRGGBB\"}",
             has_doc,
             insert_chart
         ),
@@ -99,7 +99,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Data Series",
             ["Chart Design", "Type"],
             None,
-            "{chart?: id, sheet?, series: 1-based number (the number after the last adds a series, as Select Data ▸ Add; it needs `values`), type?: column|bar|line|area|scatter, subtype?, secondary?: bool (plot on the secondary axis), name?, values?, categories?, color?: \"#RRGGBB\", scatter only: line?: bool, markers?: bool, lineWidth?: pt} (a series of its own type or on the secondary axis makes the chart a combo)",
+            "{chart?: id, sheet?, series: 1-based number (the number after the last adds a series, as Select Data ▸ Add; it needs `values`), type?: column|bar|line|area|scatter, subtype?, secondary?: bool (plot on the secondary axis), name?: text as written, or \"=Sheet1!$B$1\" for a cell, values?: a range \"Sheet1!$B$2:$B$9\", categories?: a range, color?: \"#RRGGBB\", scatter only: line?: bool, markers?: bool, lineWidth?: pt} (a series of its own type or on the secondary axis makes the chart a combo)",
             has_doc,
             chart_set_series
         ),
@@ -677,17 +677,22 @@ pub(crate) fn parse_areas(cmd: &str, range: &str, default: &str) -> Result<(Stri
 
 /// The data a chart is inserted on: `range` (one block or several areas), else the selection (its areas), else the block
 /// around the active cell.
-fn chart_block(s: &Session, p: &Json) -> Result<ChartBlock> {
+/// WHIQ (item 63 review): with the sheet the data is on — the one `range` names, which may differ from the sheet the chart goes
+/// on (`sheet`), as Excel's Select Data takes a range of another sheet (the data was read from the chart's sheet at the same
+/// addresses).
+fn chart_block(s: &Session, p: &Json) -> Result<(usize, ChartBlock)> {
     if let Some(r) = str_param(p, "range") {
-        // the areas on the sheet the call names (the first area's)
-        let (_, areas) = parse_areas("insert.chart", r, &super::sheet_name_of(s, p)?)?;
-        return ChartBlock::from_areas("insert.chart", areas);
+        // the areas on the sheet the range names (the first area's), else the call's sheet
+        let (name, areas) = parse_areas("insert.chart", r, &super::sheet_name_of(s, p)?)?;
+        let data = s.doc()?.wb.sheet_index(&name).ok_or_else(|| bad("insert.chart", format!("no sheet named `{name}` (in `range`)")))?;
+        return Ok((data, ChartBlock::from_areas("insert.chart", areas)?));
     }
+    let active = s.doc()?.wb.active_sheet;
     let ranges = &s.doc()?.selection.ranges;
     if ranges.len() > 1 {
-        return ChartBlock::from_areas("insert.chart", ranges.clone());
+        return Ok((active, ChartBlock::from_areas("insert.chart", ranges.clone())?));
     }
-    ChartBlock::from_areas("insert.chart", vec![block(s, p)?])
+    Ok((active, ChartBlock::from_areas("insert.chart", vec![block(s, p)?])?))
 }
 
 /// Builds series from a block: first row/column as names/categories when they're text.
@@ -807,10 +812,9 @@ const MAX_CHART_CELLS: u64 = 1_000_000;
 /// without labels → scatter; one short series → column, pie, bar; long series → line; several
 /// series → clustered and stacked columns and bars, line.
 pub fn recommend_charts(s: &Session, p: &Json) -> Result<Vec<(&'static str, &'static str, &'static str)>> {
-    let b = chart_block(s, p)?;
-    let sheet = target_sheet(s, p)?;
+    let (data, b) = chart_block(s, p)?;
     let d = s.doc()?;
-    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let sh = d.wb.sheet(data).ok_or(EngineError::NoDocument)?;
     let by_rows = b.cols.len() > b.rows.len() + 1;
     let series = series_from_block(sh, &b, by_rows);
     // (item 29.8.3) a series over areas apart is a union of references
@@ -872,7 +876,7 @@ pub fn recommend_charts(s: &Session, p: &Json) -> Result<Vec<(&'static str, &'st
 /// goes on and the chart (previews in the Recommended Charts dialog).
 pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
     // (item 29.8.3) one block or several areas, as Excel
-    let b = chart_block(s, p)?;
+    let (data, b) = chart_block(s, p)?;
     let mut t = str_param(p, "type").unwrap_or("column").to_string();
     let mut sub = str_param(p, "subtype").unwrap_or("").to_string();
     if t == "auto" {
@@ -882,7 +886,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
     }
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
-    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let sh = d.wb.sheet(data).ok_or(EngineError::NoDocument)?;
     // Excel plots series by the longer dimension (more rows → series in columns).
     let data_h = b.rows.len();
     let data_w = b.cols.len();
@@ -1025,6 +1029,25 @@ fn insert_chart(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// WHIQ (item 63 review): a series' `values` / `categories` as Select Data takes them, a leading "=" dropped; refused in words
+/// when it is not a range, areas of ranges, a defined name or an array.
+fn series_source(cmd: &str, key: &str, v: &str) -> Result<String> {
+    use gridcraft_formula::{BinOp, Expr};
+    fn ok(e: &Expr) -> bool {
+        match e {
+            Expr::Ref(_) | Expr::Name(_) | Expr::Array(_) => true,
+            Expr::Paren(x) => ok(x),
+            Expr::Binary(BinOp::Union, a, b) => ok(a) && ok(b),
+            _ => false,
+        }
+    }
+    let f = v.trim().trim_start_matches('=').trim();
+    match gridcraft_formula::parse(f) {
+        Ok(e) if ok(&e) => Ok(f.to_string()),
+        _ => Err(bad(cmd, format!("a series' `{key}` is a range like \"Sheet1!$B$2:$B$9\" (or a defined name, or an array like {{1,2,3}}); got `{v}`"))),
+    }
+}
+
 /// WHIQ: `{type?, subtype?, secondary?, name?, values?, categories?, color?}` applied to a series.
 fn apply_series_spec(se: &mut Series, sp: &Json, cmd: &str) -> Result<()> {
     if !sp.is_object() {
@@ -1040,16 +1063,25 @@ fn apply_series_spec(se: &mut Series, sp: &Json, cmd: &str) -> Result<()> {
     if let Some(v) = bool_param(sp, "secondary") {
         se.secondary = v;
     }
-    for (k, slot) in [("values", &mut se.values)] {
-        if let Some(v) = str_param(sp, k) {
-            *slot = v.to_string();
-        }
+    // WHIQ (item 63 review): `values` and `categories` are what Select Data takes — a range ("Sheet1!$B$2:$B$9", areas apart in
+    // brackets), a defined name or an array ({1,2,3}); anything else is refused (it was stored as written and saved as a broken
+    // reference).
+    if let Some(v) = str_param(sp, "values") {
+        se.values = series_source(cmd, "values", v)?;
     }
     if let Some(v) = str_param(sp, "categories") {
-        se.categories = Some(v.to_string());
+        se.categories = Some(series_source(cmd, "categories", v)?);
     }
+    // WHIQ (item 63 review): `name` as Select Data's Series name box takes it — text as written ("FY24", "P80"), or "=" and a cell
+    // ("=Sheet1!$B$1"); a name that looked like a cell address was saved as a reference to that cell.
     if let Some(v) = str_param(sp, "name") {
-        se.name = Some(v.to_string());
+        se.name = Some(match v.trim().strip_prefix('=') {
+            Some(f) => match gridcraft_formula::parse(f.trim()) {
+                Ok(gridcraft_formula::Expr::Ref(_)) => f.trim().to_string(),
+                _ => return Err(bad(cmd, format!("a series `name` starting with \"=\" is a cell, like \"=Sheet1!$B$1\" (got `{v}`); for text send it without the \"=\""))),
+            },
+            None => format!("\"{}\"", v.replace('"', "\"\"")),
+        });
     }
     if let Some(h) = str_param(sp, "color") {
         se.color = Some(Color::from_hex(h).ok_or_else(|| bad(cmd, format!("`color` is \"#RRGGBB\" (got `{h}`)")))?);

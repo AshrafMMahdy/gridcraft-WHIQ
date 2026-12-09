@@ -1230,3 +1230,21 @@ listed with the desktop app only, as before.
   `cmd::active_range` refuses it in words with the next step (select the range first), as `cell_param` already did for cells.
   `execute` / `batch` `data.sort` selects a range on another sheet first, as `data.filterBy` does and as Excel's sort does. Tests:
   `other_sheet_prefix_is_error` (MCP), contract `item26_arguments_do_what_they_say_or_are_refused`.
+
+## Item 63 review (2026-12-09): chart data on another sheet; series checked; names as text; spans; table formulas as Excel stores them
+
+- **A chart's data from its own sheet** (`insert.chart {sheet, range}`): the data is read from the sheet `range` names and the chart
+  goes on `sheet` (default: the range's sheet), as Select Data takes another sheet's range. It read `sheet`'s cells at the same
+  addresses.
+- **A series' `values` / `categories`** (`chart.setSeries`, `insert.chart`'s `series`) are a range, areas in brackets, a defined name
+  or an array; anything else is refused in words (it was stored as written and saved as a broken reference).
+- **A series `name`** is text as written ("FY24", "P80" — they read like cells and were saved as references to them), or "=" and a
+  cell ("=Sheet1!$B$1"), as Select Data's Series name box; `inspect` shows names the same way.
+- **Column / row spans with a sheet** ("Sheet1!B:B"): taken for the active sheet; another sheet is refused with the next step
+  (`sheet.activate`, then the command) — they were refused as "not a range". A cell on another sheet is refused with the same step.
+- **Structured references inside a table** are saved with the table's name (`tbl_boq[[#This Row],[qty]]`), in cells, calculated
+  columns and totals, as Excel stores them; `[@qty]` is how Excel shows them, not how it stores them.
+- **Row autofit** resets every row of the span with a height of its own and fits the rows that hold cells; it stopped after the first
+  100,001 rows of a span without a word. **home.defaultWidth** refuses a width outside Excel's range (it was clamped).
+- Tests: `item63_review_charts_spans_and_tables` (mcp), `structured_references_in_a_table_are_saved_with_its_name` (xlsx); the
+  upstream `this_row_references_are_written_in_long_form` now expects the calculated column with the table's name.

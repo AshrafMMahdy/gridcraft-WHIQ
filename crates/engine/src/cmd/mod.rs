@@ -365,6 +365,28 @@ pub(crate) fn active_range(s: &Session, p: &Json) -> Result<RangeRef> {
     target_range(s, p)
 }
 
+/// WHIQ (item 63 review): one part of a `cols` / `rows` span ("B:D", "Sheet1!2:5") on the active sheet, which the size and
+/// insert / delete commands work on: a `Sheet!` prefix naming the active sheet is taken, another sheet is refused with the next
+/// step (it was refused as "not a range").
+pub(crate) fn line_span(s: &Session, key: &str, part: &str) -> Result<RangeRef> {
+    let (sh, body) = split_sheet(part.trim());
+    if let Some(name) = sh {
+        let d = s.doc()?;
+        match d.wb.sheet_index(&name) {
+            None => return Err(bad(key, format!("no sheet named `{name}` (in `{part}`)"))),
+            Some(i) if i != d.wb.active_sheet => {
+                return Err(bad(
+                    key,
+                    format!("`{part}` names a sheet other than the active one, which this command works on: activate it first (sheet.activate {{\"sheet\": \"{name}\"}}), then run it"),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let what = if key == "rows" { "rows like \"2:5\"" } else { "columns like \"B:D\"" };
+    RangeRef::parse(body.trim()).ok_or_else(|| bad(key, format!("not a range: `{part}` (send {what})")))
+}
+
 /// The sheet a call names (`sheet` param or a `Sheet!` prefix on `range`), else the active one.
 pub(crate) fn target_sheet(s: &Session, p: &Json) -> Result<usize> {
     let d = s.doc()?;
@@ -408,11 +430,15 @@ pub(crate) fn cell_param_on(s: &Session, p: &Json, key: &str, sheet: usize) -> R
         Some(v) => return Err(bad("cell", format!("invalid cell reference `{v}` for `{key}`"))),
     };
     let (sh, body) = split_sheet(t);
-    let c = CellRef::parse(body).ok_or_else(|| bad("cell", format!("invalid cell reference `{t}` for `{key}`")))?;
+    let c = CellRef::parse(body).ok_or_else(|| bad("cell", format!("invalid cell reference `{t}` for `{key}`: send a cell like \"B2\"")))?;
     if let Some(name) = sh
         && s.doc()?.wb.sheet_index(&name) != Some(sheet)
     {
-        return Err(bad("cell", format!("`{t}` for `{key}` names a sheet other than the one this command works on")));
+        // WHIQ (item 63 review): the refusal says what to do next
+        return Err(bad(
+            "cell",
+            format!("`{t}` for `{key}` names a sheet other than the one this command works on: activate that sheet first (sheet.activate {{\"sheet\": \"{name}\"}}), then run it"),
+        ));
     }
     Ok(Some(c))
 }

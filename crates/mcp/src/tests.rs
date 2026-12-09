@@ -1358,3 +1358,51 @@ fn a_failed_batch_touched_nothing() {
     assert_eq!(r["isError"], true, "{r}");
     assert!(r["structuredContent"].get("documents_touched").is_none(), "{r}");
 }
+
+/// Item 63 review: a chart on one sheet from data on another (as Excel's Select Data takes it), a series' name as text even when it
+/// reads like a cell, a series range that is no range refused, a column span on another sheet refused with the next step, and a
+/// table formula's structured references saved with the table's name, as Excel writes them.
+#[test]
+fn item63_review_charts_spans_and_tables() {
+    let mut s = server();
+    ok(&mut s, "execute", json!({"command": "home.insertSheet", "params": {"name": "Data"}}));
+    ok(&mut s, "write_range", json!({"range": "Data!A1", "values": [["Year", "Val"], ["2024", 5], ["2025", 9]]}));
+    ok(&mut s, "write_range", json!({"range": "Sheet1!B2", "values": [[100], [200]]}));
+    ok(&mut s, "execute", json!({"command": "sheet.activate", "params": {"sheet": "Sheet1"}}));
+    // the chart goes on Sheet1, its data read from Data (it was read from Sheet1's B2:B3)
+    ok(&mut s, "execute", json!({"command": "insert.chart", "params": {"sheet": "Sheet1", "range": "Data!B2:B3", "at": "E2"}}));
+    let info = ok(&mut s, "inspect", json!({}));
+    let ch = &info["sheets"][0]["charts"][0];
+    assert!(ch["series"][0]["values"].as_str().unwrap_or("").starts_with("Data!"), "{ch}");
+    assert_eq!(info["sheets"][1]["charts"].as_array().map_or(0, Vec::len), 0, "{info}");
+    // a name that reads like a cell ("FY24", "P80") is text; "=Data!$B$1" is the cell
+    ok(&mut s, "execute", json!({"command": "chart.setSeries", "params": {"series": 1, "name": "FY24", "categories": "Data!$A$2:$A$3"}}));
+    ok(&mut s, "execute", json!({"command": "chart.setSeries", "params": {"series": 2, "name": "=Data!$B$1", "values": "=Data!$B$2:$B$3"}}));
+    let info = ok(&mut s, "inspect", json!({}));
+    let series = &info["sheets"][0]["charts"][0]["series"];
+    assert_eq!(series[0]["name"], "FY24", "{series}");
+    assert_eq!(series[1]["name"], "=Data!$B$1", "{series}");
+    let e = cmd_fails(&mut s, "chart.setSeries", json!({"series": 1, "values": "not a range"}));
+    assert!(e.contains("is a range like"), "{e}");
+    let e = cmd_fails(&mut s, "chart.setSeries", json!({"series": 1, "name": "=nonsense +"}));
+    assert!(e.contains("for text send it without"), "{e}");
+    let path = tmp("item63_review.xlsx");
+    // a column span on another sheet: refused with the next step; on the active sheet: taken
+    let e = cmd_fails(&mut s, "home.columnWidth", json!({"cols": "Data!B:B", "chars": 20}));
+    assert!(e.contains("sheet.activate"), "{e}");
+    ok(&mut s, "execute", json!({"command": "home.columnWidth", "params": {"cols": "Sheet1!B:B", "chars": 20}}));
+    let e = cmd_fails(&mut s, "view.freezePanes", json!({"cell": "Data!B2"}));
+    assert!(e.contains("sheet.activate"), "{e}");
+    // a table formula: the file carries the table's name
+    ok(&mut s, "write_range", json!({"range": "Sheet1!H1", "values": [["qty", "rate", "amount"], [2, 3, "=[@qty]*[@rate]"]]}));
+    ok(&mut s, "execute", json!({"command": "insert.table", "params": {"range": "H1:J2", "header": true, "name": "tbl_boq"}}));
+    ok(&mut s, "save", json!({"path": path.to_string_lossy()}));
+    let bytes = std::fs::read(&path).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut xml).unwrap();
+    assert!(xml.contains("tbl_boq[[#This Row],[qty]]*tbl_boq[[#This Row],[rate]]"), "{xml}");
+    let mut chart = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("xl/charts/chart1.xml").unwrap(), &mut chart).unwrap();
+    assert!(chart.contains("<c:tx><c:v>FY24</c:v></c:tx>"), "{chart}");
+}

@@ -445,8 +445,8 @@ fn series_xml(s: &Series, idx: usize, g: G, wb: &Workbook, si: usize) -> String 
         if is_ref(n) {
             x.push_str(&str_data("tx", n, wb, si));
         } else {
-            let lit = n.trim().strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(n);
-            let _ = write!(x, "<c:tx><c:v>{}</c:v></c:tx>", esc(lit));
+            let lit = n.trim().strip_prefix('"').and_then(|t| t.strip_suffix('"')).map_or_else(|| n.to_string(), |t| t.replace("\"\"", "\""));
+            let _ = write!(x, "<c:tx><c:v>{}</c:v></c:tx>", esc(&lit));
         }
     }
     let color = s.color.as_ref().and_then(|c: &Color| srgb(c, &wb.theme));
