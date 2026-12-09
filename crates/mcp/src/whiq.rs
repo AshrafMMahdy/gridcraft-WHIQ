@@ -42,7 +42,7 @@ impl Default for Settings {
 
 /// WHIQ: tools that open or start a document (it becomes the active one; the result names its
 /// `document` handle).
-pub(crate) const OPENS_DOCUMENT: &[&str] = &["open_workbook", "new_workbook", "build_workbook"];
+pub(crate) const OPENS_DOCUMENT: &[&str] = &["open_workbook", "new_workbook"];
 
 /// WHIQ: the files a tool reads, for a supervisor that stages them (`_meta["whiq/files"]`, the
 /// same field WordCraft and DeckCraft carry): `read` lists the arguments naming existing files
@@ -51,7 +51,7 @@ pub(crate) const OPENS_DOCUMENT: &[&str] = &["open_workbook", "new_workbook", "b
 pub(crate) fn files_meta(name: &str) -> Option<Value> {
     let (read, opens): (&[&str], bool) = match name {
         "open_workbook" => (&["path"], true),
-        "new_workbook" | "build_workbook" => (&[], true),
+        "new_workbook" => (&[], true),
         "roundtrip_check" => (&["path"], false),
         // WHIQ: a preview or read of a file names it; the call leaves the active workbook as it was.
         "render_preview" | "export_markdown" => (&["path"], false),
@@ -228,7 +228,7 @@ fn save_evicted(name: &str, a: &Value, ev: &Eviction, overwrite: bool) -> Option
 #[derive(Debug, Default)]
 pub struct CallState {
     pub settings: Settings,
-    /// Set when the document was evicted; cleared by open_workbook / new_workbook / build_workbook.
+    /// Set when the document was evicted; cleared by open_workbook / new_workbook.
     pub evicted: Option<Eviction>,
     /// Said once, on the next successful call (e.g. recovered files found at start).
     pub notices: Vec<String>,
@@ -284,13 +284,12 @@ const BIG_TEXT: &[(&str, &str)] = &[("render_preview", "html"), ("export_markdow
 
 /// Tools that write files: they take `overwrite`.
 pub(crate) const WRITES_FILES: &[&str] =
-    &["save_workbook", "export_pdf", "render_range", "render_sheet", "build_workbook", "screenshot", "export_range", "render_preview"];
+    &["save_workbook", "export_pdf", "render_range", "render_sheet", "screenshot", "export_range", "render_preview"];
 
 /// Tools that work without an open document (they stay available after an eviction).
 const NEEDS_NO_DOCUMENT: &[&str] = &[
     "open_workbook",
     "new_workbook",
-    "build_workbook",
     "server_status",
     "job_status",
     "list_jobs",
@@ -683,41 +682,6 @@ fn editing_definitions() -> Vec<Value> {
     let sheet = || string("Sheet name (default: the active sheet)");
     vec![
         tool(
-            "build_workbook",
-            "Build workbook",
-            "Create a complete workbook from JSON in one call and (with `path`) save it: sheets with a header row and rows of \
-             values (strings starting with = are formulas), per-column number formats and widths, a frozen header, an \
-             AutoFilter or a formatted table, merges, conditional formats, validation, right-to-left sheets, and native charts \
-             (bar, column, line, pie, doughnut, area, scatter, combo with a secondary axis; title, axis titles, series by \
-             range). Scatter series are solid straight lines with markers by default (`line: false` = markers only, \
-             `markers: false` = the line alone, `line_width` in points, `color`; on the chart or per series), e.g. one \
-             production line per trade. Formatting in the same call: `styles` [{range, bold, italic, font_size, font_color, \
-             fill, borders, align, v_align, wrap, number_format}] per sheet, a cell object with its own look ({\"value\": \"\", \
-             \"fill\": \"#3B82F6\"} paints a Gantt bar), `row_heights` in points, `column_widths`, `freeze` (\"C2\"). \
-             `literal_strings: true` stores every string as the text it is (\"2.10\", \"1,234\", \"=x\", \"+5\"; no leading \
-             apostrophe needed) and ISO dates (\"2026-04-03\", \"2026-04-03T08:30\") as dates shown yyyy-mm-dd; a single cell \
-             can say {\"text\": \"2.10\"}, {\"date\": \"2026-04-03\"}, {\"formula\": \"=SUM(B2:B9)\"}. The result's \
-             `document` handle names this workbook in later calls. Formulas are recalculated so the file opens with correct values. Example: {\"path\": \"report.xlsx\", \
-             \"sheets\": [{\"name\": \"Sales\", \"header\": [\"Region\", \"Units\"], \"rows\": [[\"North\", 10], [\"Total\", \"=SUM(B2:B2)\"]], \
-             \"columns\": [{\"width\": 20}, {\"format\": \"#,##0\"}], \"freeze_header\": true, \"table\": \"TableStyleMedium2\", \
-             \"charts\": [{\"type\": \"column\", \"title\": \"Units\", \"series\": [{\"name\": \"Units\", \"values\": \"B2:B2\", \"categories\": \"A2:A2\"}]}]}]}",
-            obj(
-                json!({
-                    "sheets": {"type": "array", "description": "Sheets: {name, header?, rows (cells: a value, or {text | formula | date | number | value + type?, plus look keys or style: {…}}), start?, columns?: [{header?, width?, format?}], number_formats?, column_widths?, freeze_header?, freeze?: \"C2\" | {rows, columns}, autofilter?, table?, header_style?, merges?, rtl?, charts?, conditional_formats?, validations?, styles?: [{range, bold?, italic?, underline?, font?, font_size?, font_color?, fill?, align?, v_align?, wrap?, indent?, rotation?, number_format?, borders?: \"all\" | \"outside\" | {top?, bottom?, left?, right?: \"thin\" | {style, color}}}], row_heights?: [{row, height (points)}] | {\"3\": 20}, literal_strings?, iso_dates?}", "items": {"type": "object"}},
-                    "charts": {"type": "array", "description": "Charts naming their sheet: {sheet, type|kind: bar|column|col|line|pie|doughnut|area|scatter|combo, title?, x_title|xTitle?, y_title|yTitle?, series: [{name, values|valRange, categories|catRange|xRange, type?, secondary?, color?, line?, markers?, line_width?}], lineSeries? (combo lines), data?: \"A1:C9\", scatter: line? (default true: solid straight lines), markers? (default true), line_width? (points, default 2.25), color? (\"#RRGGBB\", every series), at?: \"H2\" | anchor?: {fromCol, fromRow, toCol, toRow}, legend?, hideLegend?, data_labels?, stacked?, width?, height?} (also accepted per sheet)", "items": {"type": "object"}},
-                    "path": string("Save the workbook here (inside the write root); without it the workbook stays open unsaved"),
-                    "literal_strings": boolean("Every sheet: strings are stored as the text they are, never read as numbers, formulas or dates (ISO dates excepted, see iso_dates). Default false: strings are typed input, as in Excel"),
-                    "iso_dates": boolean("With literal_strings: ISO dates and date-times are dates, shown yyyy-mm-dd (default true)"),
-                    "title": string("Document title"),
-                    "author": string("Document author (default: the caller)"),
-                    "company": string("Company"),
-                    "subject": string("Subject"),
-                }),
-                &["sheets"],
-            ),
-            crate::tools::OVERWRITE,
-        ),
-        tool(
             "close_workbook",
             "Close workbook",
             "Close an open workbook (by its `document` handle, default the active one) to free its memory. A workbook with \
@@ -819,26 +783,6 @@ pub(crate) fn dispatch_extra(b: &mut dyn Backend, name: &str, a: &Args) -> Resul
     match name {
         "render_range" | "render_sheet" => render(b, name, a),
         "export_pdf" => export_pdf(b, a),
-        "build_workbook" => {
-            let mut p = Value::Object(a.clone());
-            // The caller (or --author) is the new workbook's author and last modifier.
-            let user = b.set_user("GridCraft User").inspect(|u| {
-                b.set_user(u);
-            });
-            if let Some(u) = user.filter(|u| !u.is_empty() && u != "GridCraft User") {
-                if p.get("author").is_none() {
-                    p["author"] = json!(u);
-                }
-                p["last_modified_by"] = json!(u);
-            }
-            let mut v = exec(b, "file.build", p)?;
-            v["next_step"] = json!(if a.get("path").is_some() {
-                "the workbook is saved and open: edit it further, or render_sheet to look at it"
-            } else {
-                "the workbook is open: save_workbook with a path to keep it"
-            });
-            Ok(v)
-        }
         "recalculate" => exec(b, "formulas.recalculate", json!({})),
         "close_workbook" => {
             let handle = b.active_document();
@@ -1189,9 +1133,7 @@ pub fn with_globals(mut tools: Vec<Value>) -> Vec<Value> {
         if !CONTROL_TOOLS.contains(&name.as_str()) && !OPENS_DOCUMENT.contains(&name.as_str()) && !NEEDS_NO_DOCUMENT.contains(&name.as_str()) {
             props.insert(
                 "document".into(),
-                string(
-                    "The workbook to act on: the `document` handle open_workbook / new_workbook / build_workbook returned (default: the active one)",
-                ),
+                string("The workbook to act on: the `document` handle open_workbook / new_workbook returned (default: the active one)"),
             );
         }
         if WRITES_FILES.contains(&name.as_str()) {
@@ -1351,7 +1293,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
     let reports = gridcraft_engine::io::save_policy::take_reports();
     match r {
         Ok(v) => {
-            if matches!(name, "open_workbook" | "new_workbook" | "build_workbook") {
+            if matches!(name, "open_workbook" | "new_workbook") {
                 st.evicted = None;
                 st.opened = true;
             }
@@ -1803,7 +1745,6 @@ const NOT_IN_BATCH: &[&str] = &[
     "list_jobs",
     "open_workbook",
     "new_workbook",
-    "build_workbook",
     "close_workbook",
     "undo",
     "redo",
@@ -2158,7 +2099,11 @@ fn read_range(b: &mut dyn Backend, st: &CallState, a: &Args) -> Result<Value, To
         let asked = r;
         r = match r.intersection(&u) {
             Some(x) => x,
-            None => return Ok(json!({"range": r.a1(), "sheet": sheet_name, "values": [], "note": format!("the range holds no data: the sheet's data is in {}", u.a1())})),
+            None => {
+                return Ok(
+                    json!({"range": r.a1(), "sheet": sheet_name, "values": [], "note": format!("the range holds no data: the sheet's data is in {}", u.a1())}),
+                );
+            }
         };
         if r != asked {
             narrowed = Some(format!("{} is larger than one read: it was read within the sheet's used range, {}", asked.a1(), r.a1()));
@@ -2416,7 +2361,7 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         );
     }
     if m.contains("no workbook open") {
-        return ToolError::new("no_document", msg, "call new_workbook, open_workbook or build_workbook first");
+        return ToolError::new("no_document", msg, "call new_workbook or open_workbook first");
     }
     if m.contains("is not available right now") {
         return ToolError::new("not_available", msg, "inspect_workbook shows the current state (selection, sheets); change it and try again");

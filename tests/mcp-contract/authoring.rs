@@ -1,5 +1,4 @@
-//! gridcraft: build_workbook (sheets, formats, frozen header, autofilter, table, native charts),
-//! formulas with recalculated cached values, recalculate, and in-place edits that keep charts,
+//! gridcraft: native charts, formulas with recalculated cached values, recalculate, and in-place edits that keep charts,
 //! PivotTables, slicers and parts GridCraft does not model.
 
 use std::io::{Read, Write};
@@ -14,120 +13,20 @@ fn start(dir: &Path, author: &str) -> Mcp {
     Mcp::start(&["--automation-read-root", d, "--automation-write-root", d, "--author", author])
 }
 
-#[test]
-fn build_workbook_with_native_charts() {
-    let dir = folder("build");
-    let mut m = start(&dir, "Report Bot");
-    let v = m.ok(
-        "build_workbook",
-        json!({
-            "path": "q3.xlsx",
-            "title": "Q3",
-            "sheets": [
-                {
-                    "name": "Sales",
-                    "header": ["Region", "Units", "Price", "Revenue", "Share"],
-                    "rows": [
-                        ["North", 120, 2.5, "=B2*C2", "=D2/$D$6"],
-                        ["South", 80, 3.1, "=B3*C3", "=D3/$D$6"],
-                        ["East", 150, 2.2, "=B4*C4", "=D4/$D$6"],
-                        ["West", 95, 2.9, "=B5*C5", "=D5/$D$6"],
-                        ["Total", "=SUM(B2:B5)", null, "=SUM(D2:D5)", "=SUM(E2:E5)"]
-                    ],
-                    "columns": [{"width": 16}, {"format": "#,##0"}, {"format": "0.00"}, {"format": "#,##0.00"}, {"format": "0.0%"}],
-                    "freeze_header": true,
-                    "table": {"name": "SalesTable", "style": "TableStyleMedium2"},
-                    "charts": [
-                        {"type": "bar", "title": "Units by region", "x_title": "Region", "y_title": "Units", "series": [{"name": "Units", "values": "B2:B5", "categories": "A2:A5"}], "at": "H2"},
-                        {"type": "line", "title": "Revenue", "data": "A1:A5", "series": [{"name": "Revenue", "values": "D2:D5", "categories": "A2:A5"}], "at": "H20"},
-                        {"type": "pie", "title": "Share", "data": "A1:B5", "at": "P2"},
-                        {"type": "scatter", "title": "Price vs units", "series": [{"name": "Price", "values": "C2:C5", "categories": "B2:B5"}], "at": "P20"},
-                        {"type": "combo", "title": "Units and revenue", "series": [{"name": "Units", "values": "B2:B5", "categories": "A2:A5"}, {"name": "Revenue", "values": "D2:D5", "secondary": true}], "at": "H38"}
-                    ]
-                },
-                {"name": "Log", "header": ["When", "What"], "rows": [["2026-10-01", "start"], ["2026-10-02", "end"]], "autofilter": true, "column_widths": {"A": 14, "B": 30}, "number_formats": {"A": "yyyy-mm-dd"}}
-            ]
-        }),
-    );
-    assert_eq!(v["charts"], 5, "{v}");
-    let path = dir.join("q3.xlsx");
-    let parts = zip_entries(&path);
-    for c in 1..=5 {
-        assert!(parts.contains(&format!("xl/charts/chart{c}.xml")), "{parts:?}");
-    }
-    let all_charts: String = (1..=5).map(|c| zip_text(&path, &format!("xl/charts/chart{c}.xml"))).collect();
-    assert!(all_charts.contains("<c:barDir val=\"bar\"/>"), "horizontal bars");
-    for kind in ["<c:barChart>", "<c:lineChart>", "<c:pieChart>", "<c:scatterChart>"] {
-        assert!(all_charts.contains(kind), "{kind}");
-    }
-    let combo = (1..=5).map(|c| zip_text(&path, &format!("xl/charts/chart{c}.xml"))).find(|x| x.contains("Units and revenue")).unwrap();
-    assert!(combo.contains("<c:barChart>") && combo.contains("<c:lineChart>"), "combo = columns + line");
-    assert_eq!(combo.matches("<c:valAx>").count(), 2, "secondary axis");
-    assert!(all_charts.contains("Units by region") && all_charts.contains("Region"), "titles and axis titles");
-    let sheet1 = zip_text(&path, "xl/worksheets/sheet1.xml");
-    assert!(sheet1.contains("state=\"frozen\"") && sheet1.contains("ySplit=\"1\""), "frozen header");
-    assert!(sheet1.contains("<f>B2*C2</f><v>300</v>"), "formulas keep cached values: {sheet1}");
-    assert!(sheet1.contains("<f>SUM(D2:D5)</f><v>1153.5</v>"));
-    assert!(parts.iter().any(|p| p.starts_with("xl/tables/")), "a table");
-    let sheet2 = zip_text(&path, "xl/worksheets/sheet2.xml");
-    assert!(sheet2.contains("<autoFilter ref=\"A1:B3\""), "{sheet2}");
-    let styles = zip_text(&path, "xl/styles.xml");
-    for f in ["0.0%", "yyyy-mm-dd"] {
-        assert!(styles.contains(f), "number format {f}");
-    }
-    assert!(styles.contains("numFmtId=\"4\"") && styles.contains("numFmtId=\"3\""), "built-in #,##0.00 and #,##0");
-    let core = zip_text(&path, "docProps/core.xml");
-    assert!(core.contains("<dc:creator>Report Bot</dc:creator>") && core.contains("<dc:title>Q3</dc:title>"), "{core}");
-    // The cached values are right: reopened without recalculating, and the check oracle agrees.
-    assert_eq!(cells_of(&path, "Sales!D6"), json!([[1153.5]]));
-    let out = std::process::Command::new(binary()).args(["check", path.to_str().unwrap()]).output().unwrap();
-    assert!(out.status.success(), "check: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    // A bad spec says what to fix, and leaves the open workbook alone.
-    let e = m.err("build_workbook", json!({"sheets": [{"name": "X", "rows": [[1]], "charts": [{"type": "radial"}]}]}));
-    assert_eq!(e["code"], "invalid_argument", "{e}");
-    assert!(e["reason"].as_str().unwrap().contains("chart 1"), "{e}");
-    assert_eq!(m.ok("inspect_workbook", json!({}))["sheets"][0]["name"], "Sales");
-}
-
 /// WHIQ: a scatter chart (the platform's Line-of-Balance: one production line per trade) is a
-/// solid straight line per series, with markers unless `markers: false`; `line: false` keeps the
-/// markers-only scatter. Both build_workbook and insert_chart.
+/// solid straight line per series, with markers by default; the chart's options reach it.
 #[test]
 fn scatter_charts_are_solid_lines_per_series() {
     let dir = folder("scatter-lines");
     let mut m = start(&dir, "LOB");
-    m.ok(
-        "build_workbook",
-        json!({
-            "path": "lob.xlsx",
-            "sheets": [{
-                "name": "LOB",
-                "header": ["Day", "Excavation", "Day", "Concrete"],
-                "rows": [[0, 1, 5, 1], [10, 20, 15, 20]],
-                "charts": [
-                    {"type": "scatter", "title": "Line of balance", "markers": false, "series": [
-                        {"name": "Excavation", "categories": "A2:A3", "values": "B2:B3", "color": "#2563EB"},
-                        {"name": "Concrete", "categories": "C2:C3", "values": "D2:D3", "line_width": 3}
-                    ]},
-                    {"type": "scatter", "line": false, "series": [{"categories": "A2:A3", "values": "B2:B3"}]}
-                ]
-            }]
-        }),
-    );
+    m.ok("new_workbook", json!({}));
+    m.ok("write_range", json!({"range": "A1", "values": [["Day", "Excavation"], [0, 1], [10, 20]]}));
     let path = dir.join("lob.xlsx");
-    let lob = zip_text(&path, "xl/charts/chart1.xml");
-    assert!(lob.contains("<c:scatterStyle val=\"lineMarker\"/>"), "{lob}");
-    assert!(lob.contains("<a:ln w=\"28575\" cap=\"rnd\"><a:solidFill><a:srgbClr val=\"2563EB\"/></a:solidFill>"), "{lob}");
-    assert!(lob.contains("<a:ln w=\"38100\" cap=\"rnd\"><a:solidFill><a:srgbClr"), "{lob}");
-    assert_eq!(lob.matches("<c:marker><c:symbol val=\"none\"/></c:marker>").count(), 2, "{lob}");
-    assert!(!lob.contains("noFill"), "{lob}");
-    let pts = zip_text(&path, "xl/charts/chart2.xml");
-    assert!(pts.contains("<a:noFill/>") && pts.contains("<c:symbol val=\"circle\"/>"), "markers only: {pts}");
     // insert_chart: scatter = lines and markers by default; the options reach it.
     m.ok("insert_chart", json!({"range": "A1:B3", "type": "scatter", "title": "Default", "at": "H2"}));
     m.ok("insert_chart", json!({"range": "A1:B3", "type": "scatter", "markers": false, "line_width": 1.5, "color": "#E11D48", "at": "H20"}));
     m.ok("save_workbook", json!({"path": "lob.xlsx"}));
-    let all: Vec<String> = (1..=4).map(|c| zip_text(&path, &format!("xl/charts/chart{c}.xml"))).collect();
+    let all: Vec<String> = (1..=2).map(|c| zip_text(&path, &format!("xl/charts/chart{c}.xml"))).collect();
     let default = all.iter().find(|x| x.contains("Default")).unwrap();
     assert!(default.contains("cap=\"rnd\"><a:solidFill>") && default.contains("<c:symbol val=\"circle\"/>"), "{default}");
     assert!(
@@ -135,56 +34,6 @@ fn scatter_charts_are_solid_lines_per_series() {
             .any(|x| x.contains("<a:ln w=\"19050\" cap=\"rnd\"><a:solidFill><a:srgbClr val=\"E11D48\"/>") && x.contains("<c:symbol val=\"none\"/>")),
         "{all:?}"
     );
-}
-
-/// WHIQ: the platform's schedule workbook in one call — section titles and table heads styled,
-/// Gantt bars as real fills, row heights in points, ID / Activity frozen, WBS codes kept as text
-/// and ISO dates as dates — instead of build, format_range / execute_command per sheet, save.
-#[test]
-fn build_workbook_formats_in_one_call() {
-    let dir = folder("build-styled");
-    let mut m = start(&dir, "Schedule");
-    let v = m.ok(
-        "build_workbook",
-        json!({
-            "path": "schedule.xlsx",
-            "literal_strings": true,
-            "sheets": [{
-                "name": "Gantt (weekly)",
-                "rows": [
-                    ["High-Level Timeline · 1 column = 1 week"],
-                    ["ID", "Activity", "Start", "W1", "W2"],
-                    ["2.10", "Excavation", "2026-04-03", {"value": "", "fill": "#3B82F6"}, null],
-                    ["2.20", "=not a formula", "2026-04-10", null, {"value": "", "fill": "#E11D48"}]
-                ],
-                "merges": ["A1:E1"],
-                "styles": [
-                    {"range": "A1:E1", "bold": true, "font_size": 12, "fill": "#EAF1FB", "font_color": "#1D4ED8"},
-                    {"range": "A2:E2", "bold": true, "fill": "#1D4ED8", "font_color": "#FFFFFF", "wrap": true, "borders": "all"}
-                ],
-                "row_heights": [{"row": 1, "height": 20}, {"row": 2, "height": 22}],
-                "column_widths": [6, 38, 12, 3.2, 3.2],
-                "freeze": "D3"
-            }]
-        }),
-    );
-    assert!(v["document"].as_str().is_some_and(|d| d.starts_with("doc-")), "{v}");
-    let path = dir.join("schedule.xlsx");
-    let sheet = zip_text(&path, "xl/worksheets/sheet1.xml");
-    assert!(sheet.contains("ht=\"20\"") && sheet.contains("ht=\"22\""), "row heights in points: {sheet}");
-    assert!(sheet.contains("xSplit=\"3\"") && sheet.contains("ySplit=\"2\""), "frozen at D3: {sheet}");
-    let styles = zip_text(&path, "xl/styles.xml");
-    for rgb in ["3B82F6", "E11D48", "1D4ED8", "EAF1FB", "FFFFFF"] {
-        assert!(styles.contains(rgb), "{rgb}");
-    }
-    assert!(styles.contains("yyyy-mm-dd"), "dates formatted by the engine");
-    assert_eq!(cells_of(&path, "A3:C4"), json!([["2.10", "Excavation", 46115.0], ["2.20", "=not a formula", 46122.0]]), "text kept, dates as dates");
-    // The WBS codes are text cells, the dates numbers.
-    let r = m.ok("read_range", json!({"range": "A3:C3", "formulas": true}));
-    assert!(r.to_string().contains("2.10"), "{r}");
-    assert_eq!(m.ok("evaluate_formula", json!({"formula": "=ISTEXT(A3)+ISNUMBER(C3)*2"}))["result"], json!(3.0), "text and a date");
-    let out = std::process::Command::new(binary()).args(["check", path.to_str().unwrap()]).output().unwrap();
-    assert!(out.status.success(), "check: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

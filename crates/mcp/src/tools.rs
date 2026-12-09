@@ -363,7 +363,8 @@ fn base_definitions() -> Vec<Value> {
             "sort_range",
             "Sort range",
             "Sort a range by one or more columns. keys: [{\"column\":\"B\",\"order\":\"desc\"}, …] or just [\"B\"]. Without `range` the \
-             current region around the selection is sorted; header detection follows Excel unless `header` is given.",
+             current region around the selection is sorted; a range on another sheet is selected first, as in Excel. Header detection follows \
+             Excel unless `header` is given.",
             obj(
                 json!({
                     "range": string(RANGE),
@@ -727,6 +728,13 @@ fn sort_range(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
             }
             _ => return Err("each sort key is a column letter or {column, order}".into()),
         });
+    }
+    // WHIQ: a range on another sheet is selected first, as in Excel (the sort works on the active sheet; the prefix was dropped
+    // and the active sheet's cells sorted). `filter` does the same.
+    if let Some(r) = a.get("range").and_then(Value::as_str)
+        && r.contains('!')
+    {
+        exec(b, "selection.set", json!({"range": r}))?;
     }
     let mut p = pick(a, &["range", "header"]);
     p["keys"] = Value::Array(norm);

@@ -133,7 +133,7 @@ fn data_range(s: &Session, p: &Json) -> Result<RangeRef> {
     let d = s.doc()?;
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     if any_param(p, "range").is_some() {
-        return target_range(s, p);
+        return active_range(s, p);
     }
     if let Some(t) = sh.table_at(d.selection.active) {
         return Ok(t.data_range().map(|dr| RangeRef::new(t.range.start, dr.end)).unwrap_or(t.range));

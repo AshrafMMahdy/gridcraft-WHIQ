@@ -919,7 +919,7 @@ fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
-    let r = target_range(s, p)?;
+    let r = active_range(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     let r = if r.is_single() { crate::selection::current_region(sh, r.start) } else { r };

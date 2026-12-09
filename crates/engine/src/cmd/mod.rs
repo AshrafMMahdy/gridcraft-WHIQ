@@ -13,7 +13,6 @@ pub mod format;
 pub mod formulas;
 pub mod insert;
 pub mod inspect;
-pub(crate) mod looks;
 pub mod pivot;
 // WHIQ: preview HTML and Markdown reads by windows.
 pub mod preview;
@@ -313,6 +312,23 @@ pub(crate) fn target_ranges(s: &Session, p: &Json) -> Result<Vec<RangeRef>> {
 
 pub(crate) fn target_range(s: &Session, p: &Json) -> Result<RangeRef> {
     Ok(target_ranges(s, p)?.first().copied().unwrap_or_default())
+}
+
+/// WHIQ: [`target_range`] for a command that works on the active sheet. A `Sheet!` prefix naming another sheet is refused
+/// (it was dropped and the active sheet's cells used), as [`cell_param`] refuses it.
+pub(crate) fn active_range(s: &Session, p: &Json) -> Result<RangeRef> {
+    if let Some(t) = str_param(p, "range").or_else(|| str_param(p, "cell"))
+        && let (Some(name), _) = split_sheet(t)
+        && s.doc()?.wb.sheet_index(&name) != Some(s.doc()?.wb.active_sheet)
+    {
+        return Err(bad(
+            "range",
+            format!(
+                "`{t}` names a sheet other than the active one, which this command works on: select the range first (selection.set {{\"range\": \"{t}\"}}), then run it"
+            ),
+        ));
+    }
+    target_range(s, p)
 }
 
 /// The sheet a call names (`sheet` param or a `Sheet!` prefix on `range`), else the active one.

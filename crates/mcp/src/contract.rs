@@ -201,8 +201,6 @@ const TOOL_ALIASES: &[(&str, &str)] = &[
     ("renderpng", "render_range"),
     ("screenshotrange", "render_range"),
     ("rendersheetpng", "render_sheet"),
-    ("build", "build_workbook"),
-    ("createworkbook", "build_workbook"),
     ("recalc", "recalculate"),
     ("calculate", "recalculate"),
     ("calculatenow", "recalculate"),

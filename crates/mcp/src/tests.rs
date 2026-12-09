@@ -481,6 +481,15 @@ fn other_sheet_prefix_is_error() {
     // A command that cannot honour a sheet prefix must not drop it and use the active sheet.
     cmd_fails(&mut s, "view.freezePanes", json!({"cell": "Other!B2"}));
     cmd_fails(&mut s, "formulas.tracePrecedents", json!({"cell": "Other!B2"}));
+    // So must one that works on the active sheet's range (a sort or a print area on Other sorted / set Sheet1's cells).
+    for (cmd, params) in [
+        ("data.sort", json!({"range": "Other!A1:A3", "keys": [{"column": "A"}]})),
+        ("data.sortAscending", json!({"range": "Other!A1:A3"})),
+        ("data.removeDuplicates", json!({"range": "Other!A1:A3"})),
+        ("pageLayout.printArea", json!({"range": "Other!A1:A3"})),
+    ] {
+        cmd_fails(&mut s, cmd, params);
+    }
     ok(&mut s, "set_cell", json!({"cell": "Sheet1!B2", "input": "here"}));
     assert_eq!(ok(&mut s, "get_cell", json!({"cell": "B2"}))["text"], "here");
     // cell.set resolves another existing sheet itself and writes there, not to the active sheet.
@@ -974,19 +983,34 @@ fn coverage_fixture(name: &str) -> std::path::PathBuf {
     let path = tmp(name);
     let _ = std::fs::remove_file(&path);
     let mut s = server();
+    // Made the way a person makes it (item 63.3): the values, then the formats, the table, the chart and the merge.
+    structured(&mut s, "new_workbook", json!({}));
+    for c in [
+        json!({"command": "sheet.rename", "params": {"sheet": 0, "name": "Sales"}}),
+        json!({"command": "home.insertSheet", "params": {"name": "Notes", "before": 1}}),
+        json!({"command": "home.insertSheet", "params": {"name": "Secret", "before": 2}}),
+    ] {
+        structured(&mut s, "execute_command", c);
+    }
     structured(
         &mut s,
-        "build_workbook",
-        json!({"sheets": [
-            {"name": "Sales", "header": ["Region", "Units", "Price", "Total"],
-             "rows": [["North", 10, 2.5, "=B2*C2"], ["South", 20, 3, "=B3*C3"], ["East", 30, 1.5, "=B4*C4"], ["West", 40, 2, "=B5*C5"]],
-             "columns": [{"width": 16}, {"format": "#,##0"}, {"format": "0.00"}, {"format": "#,##0.00"}],
-             "table": "TableStyleMedium2",
-             "charts": [{"type": "column", "title": "Units", "series": [{"name": "Units", "values": "B2:B5", "categories": "A2:A5"}], "at": "F2"}]},
-            {"name": "Notes", "rows": [["Title spanning", null, null], ["North has the lowest units"]], "merges": ["A1:C1"]},
-            {"name": "Secret", "rows": [["hidden value", 42]]}
-        ]}),
+        "write_range",
+        json!({"range": "Sales!A1", "values": [["Region", "Units", "Price", "Total"], ["North", 10, 2.5, "=B2*C2"], ["South", 20, 3, "=B3*C3"], ["East", 30, 1.5, "=B4*C4"], ["West", 40, 2, "=B5*C5"]]}),
     );
+    structured(&mut s, "write_range", json!({"range": "Notes!A1", "values": [["Title spanning", null, null], ["North has the lowest units"]]}));
+    structured(&mut s, "write_range", json!({"range": "Secret!A1", "values": [["hidden value", 42]]}));
+    for c in [
+        json!({"command": "sheet.activate", "params": {"sheet": "Sales"}}),
+        json!({"command": "home.columnWidth", "params": {"cols": "A:A", "chars": 16}}),
+        json!({"command": "home.numberFormat", "params": {"range": "Sales!B2:B5", "format": "#,##0"}}),
+        json!({"command": "home.numberFormat", "params": {"range": "Sales!C2:C5", "format": "0.00"}}),
+        json!({"command": "home.numberFormat", "params": {"range": "Sales!D2:D5", "format": "#,##0.00"}}),
+        json!({"command": "insert.table", "params": {"range": "Sales!A1:D5", "header": true, "style": "TableStyleMedium2"}}),
+        json!({"command": "insert.chart", "params": {"range": "Sales!A1:B5", "type": "column", "title": "Units", "at": "F2"}}),
+        json!({"command": "home.mergeCells", "params": {"range": "Notes!A1:C1"}}),
+    ] {
+        structured(&mut s, "execute_command", c);
+    }
     structured(&mut s, "execute_command", json!({"command": "sheet.hide", "params": {"sheet": "Secret"}}));
     structured(&mut s, "define_name", json!({"name": "Units", "refers_to": "=Sales!$B$2:$B$5"}));
     structured(&mut s, "set_cell", json!({"cell": "Sales!F1", "input": "=SUM(Units)"}));
