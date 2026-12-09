@@ -7,7 +7,6 @@
 //! gridcraft-cli cat <file> [--range A1:D20] [--sheet S] [--formulas] [--csv]
 //! gridcraft-cli check <file-or-dir>... [--json] [--tolerance 1e-9] [--max-report N]
 //! gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl] [--out FILE] [--print RANGE] [--quiet]
-//! gridcraft-cli build <spec.json> [--out FILE]
 //! gridcraft-cli recalculate <file> [--out FILE] [--json]
 //! gridcraft-cli render <file> <out.png> [--range A1:F20] [--sheet S] [--scale 2]
 //! gridcraft-cli preview <file> <out.html> [--sheet S] [--rows START:COUNT] [--cols START:COUNT] [--format page|sheet|rows]
@@ -49,7 +48,6 @@ const USAGE: &str = "usage:
                      cached-value calc oracle + XLSX round-trip fidelity (exit 1 on any difference)
   gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl]
                      [--out FILE] [--print RANGE] [--quiet]
-  gridcraft-cli build <spec.json> [--out FILE]      a workbook from a JSON spec (file.build; see WHIQ-CHANGES.md)
   gridcraft-cli recalculate <file> [--out FILE] [--json]
                      recalculate every formula; list error cells; --out saves the recalculated workbook
   gridcraft-cli render <file> <out.png> [--range A1:F20] [--sheet S] [--scale 2]
@@ -104,7 +102,6 @@ fn main() -> ExitCode {
         Some("cat") => cat(rest),
         Some("run") => run(rest),
         Some("check") => return check::main(rest),
-        Some("build") => build(rest),
         Some("recalculate" | "recalc") => recalculate(rest),
         Some("render") => render(rest),
         Some("preview") => preview(rest),
@@ -461,22 +458,6 @@ fn run(args: &[String]) -> Result<(), String> {
             print_range(&mut s, range, a.opt("sheet"), a.has("formulas"), a.has("csv"))?;
         }
     }
-    Ok(())
-}
-
-/// WHIQ: `build SPEC.json [--out FILE]`.
-fn build(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["out"], &[])?;
-    let spec_path = a.pos(0, "<spec.json>")?;
-    a.no_extra(1)?;
-    let text = std::fs::read_to_string(spec_path).map_err(|e| format!("{spec_path}: {e}"))?;
-    let mut spec: Value = serde_json::from_str(&text).map_err(|e| format!("{spec_path}: bad JSON: {e}"))?;
-    if let Some(out) = a.opt("out") {
-        spec["path"] = json!(out);
-    }
-    let mut s = Session::new();
-    let r = exec(&mut s, "file.build", spec)?;
-    outln!("{}", pretty(&r));
     Ok(())
 }
 
