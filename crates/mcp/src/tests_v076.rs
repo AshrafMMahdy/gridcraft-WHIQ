@@ -35,6 +35,22 @@ fn err(s: &mut Server, name: &str, args: Value) -> Value {
     r["structuredContent"]["error"].clone()
 }
 
+/// A workbook made the way a person makes one (item 63.3): a new workbook, each sheet named and its rows written, the first sheet
+/// active again at the end.
+fn book(s: &mut Server, sheets: &[(&str, Value)]) {
+    ok(s, "new", json!({}));
+    for (i, (name, rows)) in sheets.iter().enumerate() {
+        let cmd = if i == 0 {
+            json!({"command": "sheet.rename", "params": {"sheet": 0, "name": name}})
+        } else {
+            json!({"command": "home.insertSheet", "params": {"name": name, "before": i}})
+        };
+        ok(s, "execute", cmd);
+        ok(s, "write_range", json!({"range": format!("'{name}'!A1"), "values": rows}));
+    }
+    ok(s, "execute", json!({"command": "sheet.activate", "params": {"sheet": 0}}));
+}
+
 fn dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!("gridcraft-mcp-v076-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
@@ -135,7 +151,7 @@ fn a_copied_sheet_gets_a_code_name_of_its_own() {
 
 fn locked_book() -> Server {
     let mut s = server();
-    ok(&mut s, "build_workbook", json!({"sheets": [{"name": "A", "rows": [[1]]}, {"name": "B", "rows": [[2]]}, {"name": "Hid", "rows": [[3]]}]}));
+    book(&mut s, &[("A", json!([[1]])), ("B", json!([[2]])), ("Hid", json!([[3]]))]);
     ok(&mut s, "execute", json!({"command": "sheet.hide", "params": {"sheet": "Hid"}}));
     ok(&mut s, "execute", json!({"command": "review.protectWorkbook", "params": {"on": true}}));
     s
@@ -315,10 +331,6 @@ fn formula_writes_say_what_happened() {
     let e = err(&mut s, "write_range", json!({"range": "A7", "values": [[1, 2], [3, "=1+*2"]]}));
     assert_eq!(e["code"], "invalid_argument");
     assert!(e["reason"].as_str().unwrap().contains("B8"), "{e}");
-    let e = err(&mut s, "build_workbook", json!({"sheets": [{"name": "S", "header": ["a", "b"], "rows": [[1, 2], [3, "=1+*2"]]}]}));
-    let r = e["reason"].as_str().unwrap();
-    assert!(r.contains("row 2") && r.contains("B3"), "{r}");
-    assert_eq!(e["code"], "invalid_argument");
     // Every syntax refusal is invalid_argument, and evaluate_formula agrees with set_cell.
     for bad in ["=\"abc", "=1+", "=SUM(1,2))", "=.F35", "=#NOPE!"] {
         let a = err(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "D1", "input": bad}}));
@@ -331,8 +343,6 @@ fn formula_writes_say_what_happened() {
     assert_eq!(v["result"], 3.0, "{v}");
     let v = ok(&mut s, "execute", json!({"command": "formulas.evaluate", "params": {"formula": "=VLOKUP(1,A1:B2,2)"}}));
     assert!(text(&v["warnings"]).contains("VLOOKUP"), "{v}");
-    let v = ok(&mut s, "build_workbook", json!({"sheets": [{"name": "S", "rows": [[1, "=SUMM(A1)"]]}]}));
-    assert!(text(&v["warnings"]).contains("SUMM"), "{v}");
 }
 
 #[test]
@@ -372,14 +382,12 @@ fn combo_book(s: &mut Server) {
 #[test]
 fn inspect_and_markdown_describe_each_chart() {
     let mut s = server();
+    book(&mut s, &[("Data", json!([["Month", "Sales", "Margin"], ["Jan", 100, 0.2], ["Feb", 150, 0.25], ["Mar", 120, 0.3]]))]);
     ok(
         &mut s,
-        "build_workbook",
-        json!({"sheets": [{"name": "Data", "header": ["Month", "Sales", "Margin"],
-        "rows": [["Jan", 100, 0.2], ["Feb", 150, 0.25], ["Mar", 120, 0.3]],
-        "charts": [{"type": "combo", "title": "Sales and margin", "at": "E2", "y_title": "Sales", "y2_title": "Margin",
-                    "series": [{"name": "Sales", "values": "B2:B4", "categories": "A2:A4"},
-                               {"name": "Margin", "values": "C2:C4", "categories": "A2:A4", "type": "line", "secondary": true}]}]}]}),
+        "execute",
+        json!({"command": "insert.chart", "params": {"range": "A1:C4", "type": "combo", "title": "Sales and margin", "at": "E2", "y_title": "Sales",
+               "y2_title": "Margin", "series": [{"type": "column"}, {"type": "line", "secondary": true}]}}),
     );
     let info = ok(&mut s, "inspect", json!({}));
     let ch = &sheet(&info, "Data")["charts"][0];
@@ -397,6 +405,25 @@ fn inspect_and_markdown_describe_each_chart() {
     let md = ok(&mut s, "export_markdown", json!({}));
     let md = md["markdown"].as_str().unwrap();
     assert!(md.contains("Sales and margin") && md.contains("E2") && md.contains("secondary") && md.contains("$C$2:$C$4"), "{md}");
+}
+
+#[test]
+fn chart_set_series_one_past_the_last_adds_a_series_as_select_data_does() {
+    let mut s = server();
+    combo_book(&mut s);
+    let id = ok(&mut s, "execute", json!({"command": "insert.chart", "params": {"range": "B2:B4", "type": "line", "at": "J2"}}))["chart"].as_u64().unwrap();
+    let set = |s: &mut Server, p: Value| ok(s, "execute", json!({"command": "chart.setSeries", "params": p}));
+    set(&mut s, json!({"chart": id, "series": 1, "values": "Sheet1!B2:B4", "categories": "Sheet1!A2:A4", "name": "Sales"}));
+    set(&mut s, json!({"chart": id, "series": 2, "values": "Sheet1!C2:C4", "categories": "Sheet1!A2:A4", "name": "Margin", "color": "#2CA02C"}));
+    let info = ok(&mut s, "inspect", json!({}));
+    let ch = sheet(&info, "Sheet1")["charts"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap().clone();
+    assert_eq!(ch["series"].as_array().unwrap().len(), 2, "{ch}");
+    assert_eq!((ch["series"][1]["values"].as_str(), ch["series"][1]["name"].as_str()), (Some("Sheet1!C2:C4"), Some("Margin")), "{ch}");
+    // Past the next one, or a new one without values, is refused in words.
+    let e = err(&mut s, "execute", json!({"command": "chart.setSeries", "params": {"chart": id, "series": 4, "values": "Sheet1!C2:C4"}}));
+    assert!(e.to_string().contains("or 3 to add one"), "{e}");
+    let e = err(&mut s, "execute", json!({"command": "chart.setSeries", "params": {"chart": id, "series": 3, "name": "x"}}));
+    assert!(e.to_string().contains("give its `values`"), "{e}");
 }
 
 #[test]
@@ -494,7 +521,7 @@ fn pivot_tables_that_share_a_cache_keep_sharing_it() {
 #[test]
 fn structural_tools_confirm_and_a_sheetless_batch_op_names_the_active_sheet() {
     let mut s = server();
-    ok(&mut s, "build_workbook", json!({"sheets": [{"name": "Costs", "rows": [["Item"], [1], [2], [3]]}, {"name": "Overview", "rows": [["x"]]}]}));
+    book(&mut s, &[("Costs", json!([["Item"], [1], [2], [3]])), ("Overview", json!([["x"]]))]);
     let r = ok(&mut s, "execute", json!({"command": "home.insertRows", "params": {"rows": "2", "sheet": "Costs"}}));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["sheet"], "Costs", "{r}");
@@ -529,7 +556,7 @@ fn structural_tools_confirm_and_a_sheetless_batch_op_names_the_active_sheet() {
 #[test]
 fn add_sheet_without_a_position_appends_at_the_end() {
     let mut s = server();
-    ok(&mut s, "build_workbook", json!({"sheets": [{"name": "Basis", "rows": [[1]]}, {"name": "Findings", "rows": [[2]]}]}));
+    book(&mut s, &[("Basis", json!([[1]])), ("Findings", json!([[2]]))]);
     ok(&mut s, "execute", json!({"command": "sheet.activate", "params": {"sheet": "Basis"}}));
     ok(&mut s, "execute", json!({"command": "home.insertSheet", "params": {"name": "L1"}}));
     ok(&mut s, "execute", json!({"command": "home.insertSheet", "params": {"name": "L2", "before": 0}}));
@@ -543,7 +570,7 @@ fn add_sheet_without_a_position_appends_at_the_end() {
 #[test]
 fn a_filter_on_a_table_is_saved_as_the_tables_filter() {
     let mut s = server();
-    ok(&mut s, "build_workbook", json!({"sheets": [{"name": "Acts", "rows": [["id", "trade"], [1, "Civil"], [2, "MEP"], [3, "Civil"], [4, "MEP"]]}]}));
+    book(&mut s, &[("Acts", json!([["id", "trade"], [1, "Civil"], [2, "MEP"], [3, "Civil"], [4, "MEP"]]))]);
     ok(&mut s, "execute", json!({"command": "insert.table", "params": {"range": "Acts!A1:B5"}}));
     let f = ok(&mut s, "execute", json!({"command": "data.filterBy", "params": {"range": "Acts!A1:B5", "column": "B", "values": ["Civil"]}}));
     assert!(f.to_string().contains("hiddenRows"), "{f}");
@@ -561,7 +588,7 @@ fn a_filter_on_a_table_is_saved_as_the_tables_filter() {
 #[test]
 fn save_prints_the_sheet_asked_and_writes_tsv() {
     let mut s = server();
-    ok(&mut s, "build_workbook", json!({"sheets": [{"name": "First", "rows": [["a", 1]]}, {"name": "Second", "rows": [["b", 2], ["c", 3]]}]}));
+    book(&mut s, &[("First", json!([["a", 1]])), ("Second", json!([["b", 2], ["c", 3]]))]);
     let dir = std::env::temp_dir().join(format!("gc-save-l2-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let pdf = dir.join("second.pdf");

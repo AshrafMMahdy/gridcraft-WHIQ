@@ -73,7 +73,7 @@ fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     let sel = match str_param(p, "range") {
-        Some(_) => target_range(s, p)?,
+        Some(_) => active_range(s, p)?,
         None => d.selection.current(),
     };
     if !sel.is_single() {
@@ -403,7 +403,7 @@ fn name_manager(s: &mut Session, _: &Json) -> Result<Json> {
 }
 
 fn create_from_selection(s: &mut Session, p: &Json) -> Result<Json> {
-    let r = target_range(s, p)?;
+    let r = active_range(s, p)?;
     let top = bool_param(p, "top").unwrap_or(true);
     let left = bool_param(p, "left").unwrap_or(false);
     let bottom = bool_param(p, "bottom").unwrap_or(false);

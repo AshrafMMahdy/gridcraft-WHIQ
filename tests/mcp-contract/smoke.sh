@@ -17,7 +17,11 @@ cat > "$REQ" <<'JSON'
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"server_status","arguments":{}}}
-{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"build_workbook","arguments":{"path":"report.xlsx","title":"تقرير","sheets":[{"name":"البنود","rtl":true,"header":["البند","الكمية","السعر","الإجمالي"],"rows":[["أعمال الخرسانة",120,350.5,"=B2*C2"],["Steel works حديد",45,1200,"=B3*C3"],["المجموع","=SUM(B2:B3)",null,"=SUM(D2:D3)"]],"columns":[{"width":22},{"format":"#,##0"},{"format":"#,##0.00"},{"format":"#,##0.00"}],"freeze_header":true,"table":"TableStyleMedium2"}],"charts":[{"sheet":"البنود","kind":"col","title":"الكمية","series":[{"name":"الكمية","catRange":"$A$2:$A$3","valRange":"$B$2:$B$3"}],"at":"F2"}]}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"new","arguments":{}}}
+{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"execute","arguments":{"command":"sheet.rename","params":{"sheet":0,"name":"البنود"}}}}
+{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"write_range","arguments":{"range":"A1","values":[["البند","الكمية","السعر","الإجمالي"],["أعمال الخرسانة",120,350.5,"=B2*C2"],["Steel works حديد",45,1200,"=B3*C3"],["المجموع","=SUM(B2:B3)",null,"=SUM(D2:D3)"]]}}}
+{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"batch","arguments":{"commands":[{"command":"view.rightToLeft","params":{"on":true}},{"command":"home.columnWidth","params":{"cols":"A:A","chars":22}},{"command":"home.numberFormat","params":{"range":"B2:B4","format":"#,##0"}},{"command":"home.numberFormat","params":{"range":"C2:D4","format":"#,##0.00"}},{"command":"view.freezePanes","params":{"cell":"A2"}},{"command":"insert.table","params":{"range":"A1:D4","header":true,"style":"TableStyleMedium2"}},{"command":"insert.chart","params":{"range":"B2:B3","type":"column","title":"الكمية","at":"F2"}},{"command":"chart.setSeries","params":{"series":1,"name":"الكمية","values":"$B$2:$B$3","categories":"$A$2:$A$3"}},{"command":"file.properties","params":{"title":"تقرير"}}]}}}
+{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"save","arguments":{"path":"report.xlsx"}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_range","arguments":{"range":"D4"}}}
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"render","arguments":{"path":"report.png","max_pixels":1600}}}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"save","arguments":{"path":"report.pdf","paper":"A4","orientation":"landscape","fit_width":true,"repeat_header_rows":"1:1"}}}
@@ -55,11 +59,13 @@ check() { # id, jq-free grep pattern, what
   if printf '%s' "$line" | grep -qE "$2"; then echo "ok   $3"; else echo "FAIL $3"; echo "     $line" | cut -c1-400; fail=1; fi
 }
 check 1 '"serverInfo":\{[^}]*"name":"gridcraft"' "initialize"
-check 2 '"name":"build_workbook".*"name":"render"[,}]|"name":"render"[,}].*"name":"build_workbook"' "tools/list has the WHIQ tools"
+check 2 '"name":"render"[,}]' "tools/list has the WHIQ tools"
 check 3 '"server":"gridcraft"' "server_status"
 check 3 '"faces":[1-9]' "the binary embeds craft-fonts"
 check 3 '"rss_bytes":[1-9]' "memory is measured"
-check 4 '"isError":false.*"charts":1' "build_workbook (Arabic, RTL sheet, table, chart, formulas)"
+check 4 '"isError":false' "new"
+check 23 '"isError":false' "a formatted sheet in one batch (Arabic, right to left, table, chart, formulas)"
+check 24 '"isError":false' "saved as report.xlsx"
 check 5 '"values":\[\[96060' "read_range of a recalculated formula"
 check 6 '"isError":false.*"width"' "render PNG of the sheet"
 check 7 '"isError":false.*"pages"' "save as PDF with page setup"

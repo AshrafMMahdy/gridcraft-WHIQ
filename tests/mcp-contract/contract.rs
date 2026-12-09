@@ -19,6 +19,22 @@ fn start(dir: &std::path::Path, extra: &[&str]) -> Mcp {
     Mcp::start(&refs)
 }
 
+/// A workbook made the way a person makes one (item 63.3): a new workbook, each sheet named and its rows written. Its handle.
+fn sheet_book(m: &mut Mcp, sheets: &[(&str, Value)]) -> String {
+    let doc = m.ok("new", json!({}))["document"].as_str().unwrap().to_string();
+    for (i, (name, rows)) in sheets.iter().enumerate() {
+        let cmd = if i == 0 {
+            json!({"command": "sheet.rename", "params": {"sheet": 0, "name": name}})
+        } else {
+            json!({"command": "home.insertSheet", "params": {"name": name, "before": i}})
+        };
+        m.ok("execute", json!({"command": cmd["command"], "params": cmd["params"], "document": doc}));
+        m.ok("write_range", json!({"range": format!("'{name}'!A1"), "values": rows, "document": doc}));
+    }
+    m.ok("execute", json!({"command": "sheet.activate", "params": {"sheet": 0}, "document": doc}));
+    doc
+}
+
 // 1. Every error carries a code, a reason and a next step.
 #[test]
 fn errors_carry_code_reason_and_next_step() {
@@ -71,7 +87,8 @@ fn old_copies_can_be_turned_off_for_a_supervisor() {
         let v = m.ok("save", json!({"path": path}));
         assert!(v.get("previous_files_renamed").is_none() && v.get("notice").is_none(), "{v}");
     }
-    m.ok("build_workbook", json!({"path": "report.xlsx", "sheets": [{"name": "S", "rows": [["two"]]}]}));
+    sheet_book(&mut m, &[("S", json!([["two"]]))]);
+    m.ok("save", json!({"path": "report.xlsx"}));
     assert_eq!(files_in(&dir), ["report.pdf", "report.xlsx"], "replaced in place, no OLD_ copies");
     assert_eq!(cells_of(&dir.join("report.xlsx"), "A1"), json!([["two"]]));
     drop(m);
@@ -85,10 +102,10 @@ fn old_copies_can_be_turned_off_for_a_supervisor() {
 fn document_handles_keep_two_exports_apart() {
     let dir = folder("handles");
     let mut m = start(&dir, &[]);
-    let a = m.ok("build_workbook", json!({"sheets": [{"name": "A", "rows": [["first"]]}]}))["document"].as_str().unwrap().to_string();
-    let b = m.ok("build_workbook", json!({"sheets": [{"name": "B", "rows": [["second"]]}]}))["document"].as_str().unwrap().to_string();
+    let a = sheet_book(&mut m, &[("A", json!([["first"]]))]);
+    let b = sheet_book(&mut m, &[("B", json!([["second"]]))]);
     assert!(a.starts_with("doc-") && a != b, "{a} {b}");
-    // The second build is active; the first is still reached by its handle.
+    // The second workbook is active; the first is still reached by its handle.
     m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A2", "input": "for A"}, "document": a}));
     m.ok("execute", json!({"command": "format.range", "params": {"range": "A1", "bold": true}, "document": a}));
     assert_eq!(m.ok("read_range", json!({"range": "A1:A2"}))["values"], json!([["second"], [null]]), "B untouched");
@@ -348,8 +365,6 @@ fn item26_a_cell_takes_at_most_32767_characters() {
     assert!(e["next_step"].as_str().unwrap().contains("in parts"), "{e}");
     assert_eq!(m.ok("read_range", json!({"range": "B2"}))["values"], json!([[null]]));
     m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B2", "input": "x".repeat(32_767)}}));
-    let e = m.err("build_workbook", json!({"sheets": [{"name": "Notes", "rows": [["short"], ["n".repeat(50_000)]]}]}));
-    assert!(e["reason"].as_str().unwrap().contains("50,000 characters long"), "{e}");
     let e = m.err("write_range", json!({"range": "D1", "values": [["k".repeat(40_000)]]}));
     assert!(e["reason"].as_str().unwrap().contains("D1 is 40,000 characters long"), "{e}");
     drop(m);
@@ -359,7 +374,7 @@ fn item26_a_cell_takes_at_most_32767_characters() {
 fn item26_arguments_do_what_they_say_or_are_refused() {
     let dir = folder("item26-args");
     let mut m = start(&dir, &[]);
-    m.ok("build_workbook", json!({"sheets": [{"name": "Main", "rows": [["m1"], ["m2"], ["m3"]]}, {"name": "Data", "rows": [["d1"], ["d2"], ["d3"]]}]}));
+    sheet_book(&mut m, &[("Main", json!([["m1"], ["m2"], ["m3"]])), ("Data", json!([["d1"], ["d2"], ["d3"]]))]);
     // B50: a sheet prefix in rows names the sheet (it deleted rows of the active sheet)
     m.ok("execute", json!({"command": "home.deleteRows", "params": {"rows": "Data!2:2"}}));
     assert_eq!(m.ok("read_range", json!({"range": "Data!A1:A2"}))["values"], json!([["d1"], ["d3"]]));
@@ -536,8 +551,8 @@ fn a_save_after_a_memory_eviction_writes_the_auto_saved_work() {
 fn a_save_after_an_eviction_saves_the_workbook_it_names() {
     let dir = folder("evict-names");
     let mut m = start(&dir, &[]);
-    let a = m.ok("build_workbook", json!({"sheets": [{"name": "A", "rows": [["work A"]]}]}))["document"].as_str().unwrap().to_string();
-    let b = m.ok("build_workbook", json!({"sheets": [{"name": "B", "rows": [["work B"]]}]}))["document"].as_str().unwrap().to_string();
+    let a = sheet_book(&mut m, &[("A", json!([["work A"]]))]);
+    let b = sheet_book(&mut m, &[("B", json!([["work B"]]))]);
     m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B1", "input": "more A"}, "document": a}));
     m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B1", "input": "more B"}, "document": b}));
     m.ok("evict", json!({}));
@@ -571,8 +586,8 @@ fn export_range_writes_a_whole_range_as_csv() {
 #[test]
 fn every_dirty_workbook_is_recovered() {
     let two = |m: &mut Mcp| {
-        let a = m.ok("build_workbook", json!({"sheets": [{"name": "A", "rows": [["work A"]]}]}))["document"].as_str().unwrap().to_string();
-        m.ok("build_workbook", json!({"sheets": [{"name": "B", "rows": [["work B"]]}]}));
+        let a = sheet_book(m, &[("A", json!([["work A"]]))]);
+        sheet_book(m, &[("B", json!([["work B"]]))]);
         m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B1", "input": "more A"}, "document": a}));
     };
     let recovered = |dir: &std::path::Path| -> Vec<Value> {
@@ -795,7 +810,6 @@ fn annotations() {
     let files = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["_meta"]["whiq/files"].clone();
     assert_eq!(files("open"), json!({"read": ["path"], "opens": true}));
     assert_eq!(files("new"), json!({"read": [], "opens": true}));
-    assert_eq!(files("build_workbook"), json!({"read": [], "opens": true}));
     assert!(files("save").is_null(), "a save's path is written, not read");
     // (item 29.8) the commands execute and batch run that read a file the call names, and the params naming it (a supervisor
     // stages those files); each is a command
@@ -1051,8 +1065,7 @@ fn a_large_render_reports_its_progress() {
     let dir = folder("render-progress");
     let mut m = start(&dir, &[]);
     let rows: Vec<Value> = (0..260).map(|r| json!((0..250).map(|c| json!(r * 1000 + c)).collect::<Vec<_>>())).collect();
-    let id = m.begin("tools/call", json!({"name": "build_workbook", "arguments": {"sheets": [{"name": "Big", "rows": rows}]}}));
-    assert_eq!(m.wait(&id)["result"]["isError"], false);
+    sheet_book(&mut m, &[("Big", json!(rows))]);
     let png = dir.join("big.png");
     let id = m.begin(
         "tools/call",

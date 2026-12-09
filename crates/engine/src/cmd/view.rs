@@ -228,7 +228,7 @@ fn margins(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn print_area(s: &mut Session, p: &Json) -> Result<Json> {
     let clear = bool_param(p, "clear").unwrap_or(false);
-    let r = target_range(s, p)?;
+    let r = active_range(s, p)?;
     edit(s, |cx| {
         let si = cx.sheet_index();
         cx.sheet_mut(si)?.print.print_area = if clear { None } else { Some(r) };

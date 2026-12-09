@@ -76,7 +76,7 @@ impl Default for RuntimeConfig {
             // why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement; the answer says it is a job.
             call_timeout: Duration::from_secs(15),
             // AGREED LIMIT (owner, 2026-11-28): a file of 20 MB or more opens as a job at once, and recalculate / export_pdf / render_sheet on more than
-            // 250,000 cells (build_workbook past 25,000 rows) start as jobs — why: item 26 rule 7, "agreed as long as it is visible"
+            // 250,000 cells start as jobs — why: item 26 rule 7, "agreed as long as it is visible"
             // (the answer is a job id and says so) — arbitrary by agreement.
             job_open_bytes: 20 * 1024 * 1024,
             job_cells: 250_000,
@@ -964,10 +964,6 @@ fn starts_as_job(shared: &Shared, name: &str, args: &Value) -> bool {
             gridcraft_engine::file_access::check_read(&p).is_ok() && std::fs::metadata(&p).is_ok_and(|m| m.len() >= shared.config.job_open_bytes)
         }
         "recalculate" | "export_pdf" | "render_sheet" => cells > shared.config.job_cells,
-        "build_workbook" => {
-            let rows: u64 = args["sheets"].as_array().into_iter().flatten().map(|s| s["rows"].as_array().map_or(0, |r| r.len() as u64)).sum();
-            rows > shared.config.job_cells / 10
-        }
         _ => false,
     }
 }

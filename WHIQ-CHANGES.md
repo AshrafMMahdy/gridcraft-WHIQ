@@ -150,39 +150,15 @@ pipeline every `tools/call` goes through, `server_status`, `job_status`, error c
   fitted sheet, RTL sheet with A on the right) and `render::pdf_page_setup` (A4 landscape,
   fit to width over several pages, header row repeated on every page, footer page numbers).
 
-## 5. Workbook authoring: `build_workbook`, native charts, recalculated formulas
+## 5. Recalculated formulas
 
-- **`file.build`** (engine command, `crates/engine/src/cmd/build.rs`; MCP `build_workbook`; CLI
-  `gridcraft-cli build spec.json --out book.xlsx`): one JSON spec makes a whole workbook — sheets
-  with a header row and rows (strings starting with `=` are formulas, other strings parsed as typed
-  input), `start`, `columns: [{header, width, format}]`, `number_formats` by column or range,
-  `column_widths` (map, list or `"auto"`), `header_style`, `freeze_header`, `autofilter`, `table`
-  (style / name), `merges`, `conditional_formats`, `validations`, `rtl`, document properties, and
-  native **charts**: `bar` (horizontal), `column`, `line`, `pie`, `doughnut`, `area`, `scatter`,
-  `combo` (first series columns, the rest lines; `secondary: true` puts a series on a secondary
-  axis), with `title`, `x_title` / `y_title`, `legend`, `data_labels`, `stacked`, `colors`, `at`,
-  `width`, `height`, and `series: [{name, values, categories, type, secondary, color, smooth}]` by
-  range — or `data: "A1:C9"` like Insert › Chart. Everything is applied with the engine's own
-  commands, the workbook is recalculated before it is returned or saved (so every formula's cached
-  value is right when Excel opens it), and its undo history starts clean. A bad spec fails naming
-  the sheet and step ("sheet Sales, chart 2: …") and leaves no half-built workbook open. Over 5
-  million cells is refused with a next step.
+(`file.build` / `build_workbook`, the one-call workbook from a JSON spec, was removed in item 63.3: see the last section.)
+
 - **`formulas.recalculate`** (MCP `recalculate`; CLI `gridcraft-cli recalculate book.xlsx [--out]
   [--json]`): a full recalculation, with the count of formulas and the cells that evaluate to errors.
   `gridcraft-cli check` stays as the oracle (cached values vs recalculation, round-trip fidelity).
-- **The platform's chart specs** (`shared/exports/chartXml.ts`: `kind: col|line|scatter|combo`,
-  `series[].valRange / catRange / xRange / color`, combo `lineSeries` on the same axes,
-  `hideLegend`, `xTitle` / `yTitle`, a cell-box `anchor {fromCol, fromRow, toCol, toRow}`, top-level
-  `charts` naming their `sheet`) are accepted as they are, so moving the platform to
-  `build_workbook` loses nothing its injector made; pie, doughnut, area, bar and a secondary axis
-  come on top. Columns given no width are auto-fitted (`autofit: false` turns it off), so numbers
-  never show as `####`.
 - CLI `gridcraft-cli render book.xlsx out.png [--range] [--sheet] [--scale]`.
-- Tests: engine `build::tests::*` (sheets, formats, table, five chart kinds incl. combo with a
-  secondary axis, cached values after save, clean failure), contract
-  `authoring::build_workbook_with_native_charts` (chart parts and kinds, `barDir`, two value axes,
-  frozen header, `<f>…</f><v>…</v>`, table, autoFilter, number formats, author, `check` passes),
-  `authoring::recalculate_reports_formulas_and_errors`.
+- Tests: `authoring::recalculate_reports_formulas_and_errors`.
 
 ## 6. In-place edits that keep charts, PivotTables, slicers and unmodelled parts
 
@@ -475,31 +451,11 @@ What the platform worked around (`shared/chat-engine/server/engines/officeRender
 Timeline bars as codes painted by conditional formats in ink the colour of the fill), now in the
 engine. Without the new arguments everything behaves as before.
 
-- **Cell looks in `build_workbook`** (`crates/engine/src/cmd/looks.rs`, `build.rs`): per sheet
-  `styles: [{range, …look}]` (`range` a cell, a range or a comma list; whole rows / columns are
-  refused) and per cell (a cell object). Look keys, any spelling (`font_color`, `fontColor`):
-  `bold`, `italic`, `underline`, `strike`, `font`, `font_size`, `font_color`, `fill` (`"#RRGGBB"`,
-  `"none"`, `{color, pattern}`), `align` (left / center / right / justify / general / fill /
-  center_across / distributed), `v_align` (top / middle / bottom…), `wrap`, `indent`, `rotation`,
-  `number_format`, `borders` (a preset `"all"`, `"outside"`, `"bottom"`, `"thickOutside"`…, or
-  `{preset, style, color}` run as Home › Borders, or per side `{top, bottom, left, right,
-  diagonal_down, diagonal_up: "thin" | {style, color}}`). Applied in one edit per sheet (one
-  interned style per distinct look); a later look wins where they overlap, a cell's own over a
-  range's; unknown keys are an error naming the accepted ones.
-- **`row_heights`** in points (`[{row: 3 | "3:5", height: 20}]` or `{"3": 20}`, 0–409),
-  **`freeze`** (`"C2"`: rows above and columns left; or `{rows, columns}`; wins over
-  `freeze_header`); column widths were already there (`columns[].width`, `column_widths`).
-- **Cell objects** in `rows` / `header`: `{text}`, `{formula}`, `{date}` (ISO, or a serial),
-  `{number}`, `{bool}`, or `{value, type: text|number|date|formula|boolean|auto}`, each with
-  look keys beside the value or in `style`. `{"value": "", "fill": "#3B82F6"}` is a Gantt bar: a
-  real fill, no code in the cell.
-- **`literal_strings: true`** (top level for every sheet, or per sheet): a string is stored as
-  the text it is (`"2.10"`, `"1,234"`, `"=x"`, `"+5"`, `"50%"`; no apostrophe needed), except an
-  ISO date (`2026-04-03`) or date-time (`2026-04-03T08:30[:ss][.sss][Z]`), which is a date shown
-  `yyyy-mm-dd` / `yyyy-mm-dd hh:mm[:ss]` (formats given by the spec still win);
-  `iso_dates: false` keeps those as text too. Without the flag strings stay typed input.
+- (The cell looks, `row_heights`, `freeze`, cell objects and `literal_strings` of `build_workbook` went with it in item 63.3; the
+  engine's own commands do each: `format.range` / `home.bold` … `home.fillColor`, `home.rowHeight`, `view.freezePanes`,
+  `range.setValues` with a leading `'` for text.)
 - **Document handles** (`crates/mcp/src/backend.rs`, `headless.rs`, `whiq.rs`):
-  `open_workbook`, `new_workbook` and `build_workbook` answer with `document: "doc-<uid>"`; every
+  `open_workbook` and `new_workbook` answer with `document: "doc-<uid>"`; every
   document tool takes `document` (the handle or its number) and acts on that workbook, after which
   the workbook active before comes back, so two exports in one process never touch each other's
   document. `server_status.documents` lists every open workbook with its `document` handle (the
@@ -1252,3 +1208,25 @@ listed with the desktop app only, as before.
   file marks dynamic (`cm`) whose analysis could not finish was saved without the mark: `Formula::dynamic` keeps the file's mark
   (upstream's design); (6) the rewritten legacy formulas keep no parse in memory, and a dxf stating the default protection keeps
   it on save (the part of upstream #717 left out). (5) Upstream's two analysis bounds (depth 256, 16384 nodes) are put to the owner.
+
+## Item 63.3 (2026-12-09): `build_workbook` removed; Select Data › Add; a sheet prefix the command cannot honour
+
+- **`file.build` / `build_workbook` / CLI `gridcraft-cli build` removed** (owner, 2026-12-09, White Hat IQ ledger item 63.3:
+  "remove all 3 'build' tools from each engine"). It made a whole workbook from a JSON spec of the platform's own; the agent makes
+  the same workbook Excel's way — `new`, then ONE `batch` of the engine's commands (`range.setValues`, `home.numberFormat`,
+  `home.columnWidth`, `insert.table`, `insert.chart`, `chart.setSeries`, `view.freezePanes`, `file.properties` …), then `save`.
+  `crates/engine/src/cmd/looks.rs` went with it; `build.rs` keeps `formulas.recalculate`. Test:
+  `authoring::a_workbook_made_with_new_and_one_batch` (the five chart kinds with a combo on a secondary axis, the frozen header,
+  cached values, the table, the AutoFilter, the number formats, the author and the title, `check` passing — what
+  `build_workbook_with_native_charts` checked).
+- **`chart.setSeries` adds a series** (Excel's Select Data › Add): `series` one past the last adds one (it needs `values`), so a
+  chart is built series by series from its own ranges. And a scatter series takes its Format Data Series › Line and Marker:
+  `line`, `markers`, `lineWidth` (points, 0.25 to 20 as `insert.chart`'s), which only `build_workbook`'s per-series spec gave; a
+  series added to a scatter takes the first series' line and markers; on another chart they are refused. Tests:
+  `tests_v076::chart_set_series_one_past_the_last_adds_a_series_as_select_data_does`, `authoring::scatter_charts_are_solid_lines_per_series`.
+- **A sheet prefix on a command that works on the active sheet is refused** (fault found 2026-12-09: `data.sortAscending` /
+  `Descending`, `data.filter`, `data.removeDuplicates`, `data.subtotal`, `formulas.autoSum`, `formulas.createFromSelection`,
+  `data.fromTable` and `pageLayout.printArea` dropped `Other!` from their `range` and used the active sheet's cells).
+  `cmd::active_range` refuses it in words with the next step (select the range first), as `cell_param` already did for cells.
+  `execute` / `batch` `data.sort` selects a range on another sheet first, as `data.filterBy` does and as Excel's sort does. Tests:
+  `other_sheet_prefix_is_error` (MCP), contract `item26_arguments_do_what_they_say_or_are_refused`.

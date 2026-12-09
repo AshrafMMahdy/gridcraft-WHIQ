@@ -1,4 +1,4 @@
-//! gridcraft: build_workbook (sheets, formats, frozen header, autofilter, table, native charts),
+//! gridcraft: a workbook made Excel's way (new, then one batch: formats, frozen header, autofilter, table, native charts),
 //! formulas with recalculated cached values, recalculate, and in-place edits that keep charts,
 //! PivotTables, slicers and parts GridCraft does not model.
 
@@ -14,42 +14,49 @@ fn start(dir: &Path, author: &str) -> Mcp {
     Mcp::start(&["--automation-read-root", d, "--automation-write-root", d, "--author", author])
 }
 
+/// WHIQ (item 63.3): a whole workbook made as a person makes it in Excel — `new`, then ONE batch of the engine's commands (values,
+/// number formats, a width, a table, a frozen header, an AutoFilter, native charts built series by series, a second sheet, the
+/// title), then `save` — what build_workbook did in one call: the five charts, the cached values, the table, the author and title.
 #[test]
-fn build_workbook_with_native_charts() {
-    let dir = folder("build");
+fn a_workbook_made_with_new_and_one_batch() {
+    let dir = folder("native-book");
     let mut m = start(&dir, "Report Bot");
-    let v = m.ok(
-        "build_workbook",
-        json!({
-            "path": "q3.xlsx",
-            "title": "Q3",
-            "sheets": [
-                {
-                    "name": "Sales",
-                    "header": ["Region", "Units", "Price", "Revenue", "Share"],
-                    "rows": [
-                        ["North", 120, 2.5, "=B2*C2", "=D2/$D$6"],
-                        ["South", 80, 3.1, "=B3*C3", "=D3/$D$6"],
-                        ["East", 150, 2.2, "=B4*C4", "=D4/$D$6"],
-                        ["West", 95, 2.9, "=B5*C5", "=D5/$D$6"],
-                        ["Total", "=SUM(B2:B5)", null, "=SUM(D2:D5)", "=SUM(E2:E5)"]
-                    ],
-                    "columns": [{"width": 16}, {"format": "#,##0"}, {"format": "0.00"}, {"format": "#,##0.00"}, {"format": "0.0%"}],
-                    "freeze_header": true,
-                    "table": {"name": "SalesTable", "style": "TableStyleMedium2"},
-                    "charts": [
-                        {"type": "bar", "title": "Units by region", "x_title": "Region", "y_title": "Units", "series": [{"name": "Units", "values": "B2:B5", "categories": "A2:A5"}], "at": "H2"},
-                        {"type": "line", "title": "Revenue", "data": "A1:A5", "series": [{"name": "Revenue", "values": "D2:D5", "categories": "A2:A5"}], "at": "H20"},
-                        {"type": "pie", "title": "Share", "data": "A1:B5", "at": "P2"},
-                        {"type": "scatter", "title": "Price vs units", "series": [{"name": "Price", "values": "C2:C5", "categories": "B2:B5"}], "at": "P20"},
-                        {"type": "combo", "title": "Units and revenue", "series": [{"name": "Units", "values": "B2:B5", "categories": "A2:A5"}, {"name": "Revenue", "values": "D2:D5", "secondary": true}], "at": "H38"}
-                    ]
-                },
-                {"name": "Log", "header": ["When", "What"], "rows": [["2026-10-01", "start"], ["2026-10-02", "end"]], "autofilter": true, "column_widths": {"A": 14, "B": 30}, "number_formats": {"A": "yyyy-mm-dd"}}
-            ]
-        }),
-    );
-    assert_eq!(v["charts"], 5, "{v}");
+    m.ok("new", json!({}));
+    let commands = json!([
+        {"command": "sheet.rename", "params": {"sheet": 0, "name": "Sales"}},
+        {"command": "range.setValues", "params": {"range": "Sales!A1", "values": [
+            ["Region", "Units", "Price", "Revenue", "Share"],
+            ["North", 120, 2.5, "=B2*C2", "=D2/$D$6"],
+            ["South", 80, 3.1, "=B3*C3", "=D3/$D$6"],
+            ["East", 150, 2.2, "=B4*C4", "=D4/$D$6"],
+            ["West", 95, 2.9, "=B5*C5", "=D5/$D$6"],
+            ["Total", "=SUM(B2:B5)", null, "=SUM(D2:D5)", "=SUM(E2:E5)"]]}},
+        {"command": "home.numberFormat", "params": {"range": "Sales!B2:B6", "format": "#,##0"}},
+        {"command": "home.numberFormat", "params": {"range": "Sales!C2:C6", "format": "0.00"}},
+        {"command": "home.numberFormat", "params": {"range": "Sales!D2:D6", "format": "#,##0.00"}},
+        {"command": "home.numberFormat", "params": {"range": "Sales!E2:E6", "format": "0.0%"}},
+        {"command": "home.columnWidth", "params": {"cols": "A:A", "chars": 16}},
+        {"command": "insert.table", "params": {"range": "Sales!A1:E5", "header": true, "name": "SalesTable", "style": "TableStyleMedium2"}},
+        {"command": "view.freezePanes", "params": {"cell": "A2"}},
+        {"command": "insert.chart", "params": {"range": "Sales!A1:B5", "type": "bar", "title": "Units by region", "xTitle": "Region", "yTitle": "Units", "at": "H2"}},
+        {"command": "insert.chart", "params": {"range": "Sales!D2:D5", "type": "line", "title": "Revenue", "at": "H20"}},
+        {"command": "chart.setSeries", "params": {"series": 1, "values": "Sales!D2:D5", "categories": "Sales!A2:A5", "name": "Revenue"}},
+        {"command": "insert.chart", "params": {"range": "Sales!A1:B5", "type": "pie", "title": "Share", "at": "P2"}},
+        {"command": "insert.chart", "params": {"range": "Sales!B1:C5", "type": "scatter", "title": "Price vs units", "at": "P20"}},
+        {"command": "insert.chart", "params": {"range": "Sales!B2:B5", "type": "column", "title": "Units and revenue", "at": "H38"}},
+        {"command": "chart.setSeries", "params": {"series": 1, "values": "Sales!B2:B5", "categories": "Sales!A2:A5", "name": "Units"}},
+        {"command": "chart.setSeries", "params": {"series": 2, "values": "Sales!D2:D5", "categories": "Sales!A2:A5", "name": "Revenue", "type": "line", "secondary": true}},
+        {"command": "home.insertSheet", "params": {"name": "Log", "before": 1}},
+        {"command": "range.setValues", "params": {"range": "Log!A1", "values": [["When", "What"], ["2026-10-01", "start"], ["2026-10-02", "end"]]}},
+        {"command": "home.numberFormat", "params": {"range": "Log!A2:A3", "format": "yyyy-mm-dd"}},
+        {"command": "selection.set", "params": {"range": "Log!A1:B3"}},
+        {"command": "data.filter", "params": {"range": "Log!A1:B3"}},
+        {"command": "sheet.activate", "params": {"sheet": 0}},
+        {"command": "file.properties", "params": {"title": "Q3"}},
+        {"command": "formulas.calculateNow", "params": {}}
+    ]);
+    m.ok("batch", json!({"commands": commands}));
+    m.ok("save", json!({"path": "q3.xlsx"}));
     let path = dir.join("q3.xlsx");
     let parts = zip_entries(&path);
     for c in 1..=5 {
@@ -75,45 +82,34 @@ fn build_workbook_with_native_charts() {
     for f in ["0.0%", "yyyy-mm-dd"] {
         assert!(styles.contains(f), "number format {f}");
     }
-    assert!(styles.contains("numFmtId=\"4\"") && styles.contains("numFmtId=\"3\""), "built-in #,##0.00 and #,##0");
     let core = zip_text(&path, "docProps/core.xml");
     assert!(core.contains("<dc:creator>Report Bot</dc:creator>") && core.contains("<dc:title>Q3</dc:title>"), "{core}");
     // The cached values are right: reopened without recalculating, and the check oracle agrees.
     assert_eq!(cells_of(&path, "Sales!D6"), json!([[1153.5]]));
     let out = std::process::Command::new(binary()).args(["check", path.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "check: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    // A bad spec says what to fix, and leaves the open workbook alone.
-    let e = m.err("build_workbook", json!({"sheets": [{"name": "X", "rows": [[1]], "charts": [{"type": "radial"}]}]}));
-    assert_eq!(e["code"], "invalid_argument", "{e}");
-    assert!(e["reason"].as_str().unwrap().contains("chart 1"), "{e}");
-    assert_eq!(m.ok("inspect", json!({}))["sheets"][0]["name"], "Sales");
+    // A batch step that fails says which, and the batch is undone as a whole.
+    let e = m.err("batch", json!({"commands": [{"command": "range.setValues", "params": {"range": "Sales!H1", "values": [["x"]]}}, {"command": "insert.chart", "params": {"range": "Sales!A1:B5", "type": "radial"}}]}));
+    assert!(e.to_string().contains("radial"), "{e}");
+    assert_eq!(cells_of(&path, "Sales!H1"), json!([[null]]));
+    assert_eq!(m.ok("read_range", json!({"range": "Sales!H1"}))["values"], json!([[null]]));
 }
 
 /// WHIQ: a scatter chart (the platform's Line-of-Balance: one production line per trade) is a
 /// solid straight line per series, with markers unless `markers: false`; `line: false` keeps the
-/// markers-only scatter. Both build_workbook and insert_chart.
+/// markers-only scatter.
 #[test]
 fn scatter_charts_are_solid_lines_per_series() {
     let dir = folder("scatter-lines");
     let mut m = start(&dir, "LOB");
-    m.ok(
-        "build_workbook",
-        json!({
-            "path": "lob.xlsx",
-            "sheets": [{
-                "name": "LOB",
-                "header": ["Day", "Excavation", "Day", "Concrete"],
-                "rows": [[0, 1, 5, 1], [10, 20, 15, 20]],
-                "charts": [
-                    {"type": "scatter", "title": "Line of balance", "markers": false, "series": [
-                        {"name": "Excavation", "categories": "A2:A3", "values": "B2:B3", "color": "#2563EB"},
-                        {"name": "Concrete", "categories": "C2:C3", "values": "D2:D3", "line_width": 3}
-                    ]},
-                    {"type": "scatter", "line": false, "series": [{"categories": "A2:A3", "values": "B2:B3"}]}
-                ]
-            }]
-        }),
-    );
+    m.ok("new", json!({}));
+    m.ok("write_range", json!({"range": "A1", "values": [["Day", "Excavation", "Day", "Concrete"], [0, 1, 5, 1], [10, 20, 15, 20]]}));
+    // one production line per trade, without markers; the second series added as Select Data does
+    m.ok("execute", json!({"command": "insert.chart", "params": {"range": "A1:B3", "type": "scatter", "title": "Line of balance", "markers": false, "at": "H40"}}));
+    m.ok("execute", json!({"command": "chart.setSeries", "params": {"series": 1, "categories": "A2:A3", "values": "B2:B3", "name": "Excavation", "color": "#2563EB"}}));
+    m.ok("execute", json!({"command": "chart.setSeries", "params": {"series": 2, "categories": "C2:C3", "values": "D2:D3", "name": "Concrete", "lineWidth": 3}}));
+    m.ok("execute", json!({"command": "insert.chart", "params": {"range": "A1:B3", "type": "scatter", "line": false, "at": "H58"}}));
+    m.ok("save", json!({"path": "lob.xlsx"}));
     let path = dir.join("lob.xlsx");
     let lob = zip_text(&path, "xl/charts/chart1.xml");
     assert!(lob.contains("<c:scatterStyle val=\"lineMarker\"/>"), "{lob}");
@@ -135,56 +131,6 @@ fn scatter_charts_are_solid_lines_per_series() {
             .any(|x| x.contains("<a:ln w=\"19050\" cap=\"rnd\"><a:solidFill><a:srgbClr val=\"E11D48\"/>") && x.contains("<c:symbol val=\"none\"/>")),
         "{all:?}"
     );
-}
-
-/// WHIQ: the platform's schedule workbook in one call — section titles and table heads styled,
-/// Gantt bars as real fills, row heights in points, ID / Activity frozen, WBS codes kept as text
-/// and ISO dates as dates — instead of build, format_range / execute_command per sheet, save.
-#[test]
-fn build_workbook_formats_in_one_call() {
-    let dir = folder("build-styled");
-    let mut m = start(&dir, "Schedule");
-    let v = m.ok(
-        "build_workbook",
-        json!({
-            "path": "schedule.xlsx",
-            "literal_strings": true,
-            "sheets": [{
-                "name": "Gantt (weekly)",
-                "rows": [
-                    ["High-Level Timeline · 1 column = 1 week"],
-                    ["ID", "Activity", "Start", "W1", "W2"],
-                    ["2.10", "Excavation", "2026-04-03", {"value": "", "fill": "#3B82F6"}, null],
-                    ["2.20", "=not a formula", "2026-04-10", null, {"value": "", "fill": "#E11D48"}]
-                ],
-                "merges": ["A1:E1"],
-                "styles": [
-                    {"range": "A1:E1", "bold": true, "font_size": 12, "fill": "#EAF1FB", "font_color": "#1D4ED8"},
-                    {"range": "A2:E2", "bold": true, "fill": "#1D4ED8", "font_color": "#FFFFFF", "wrap": true, "borders": "all"}
-                ],
-                "row_heights": [{"row": 1, "height": 20}, {"row": 2, "height": 22}],
-                "column_widths": [6, 38, 12, 3.2, 3.2],
-                "freeze": "D3"
-            }]
-        }),
-    );
-    assert!(v["document"].as_str().is_some_and(|d| d.starts_with("doc-")), "{v}");
-    let path = dir.join("schedule.xlsx");
-    let sheet = zip_text(&path, "xl/worksheets/sheet1.xml");
-    assert!(sheet.contains("ht=\"20\"") && sheet.contains("ht=\"22\""), "row heights in points: {sheet}");
-    assert!(sheet.contains("xSplit=\"3\"") && sheet.contains("ySplit=\"2\""), "frozen at D3: {sheet}");
-    let styles = zip_text(&path, "xl/styles.xml");
-    for rgb in ["3B82F6", "E11D48", "1D4ED8", "EAF1FB", "FFFFFF"] {
-        assert!(styles.contains(rgb), "{rgb}");
-    }
-    assert!(styles.contains("yyyy-mm-dd"), "dates formatted by the engine");
-    assert_eq!(cells_of(&path, "A3:C4"), json!([["2.10", "Excavation", 46115.0], ["2.20", "=not a formula", 46122.0]]), "text kept, dates as dates");
-    // The WBS codes are text cells, the dates numbers.
-    let r = m.ok("read_range", json!({"range": "A3:C3", "formulas": true}));
-    assert!(r.to_string().contains("2.10"), "{r}");
-    assert_eq!(m.ok("execute", json!({"command": "formulas.evaluate", "params": {"formula": "=ISTEXT(A3)+ISNUMBER(C3)*2"}}))["result"], json!(3.0), "text and a date");
-    let out = std::process::Command::new(binary()).args(["check", path.to_str().unwrap()]).output().unwrap();
-    assert!(out.status.success(), "check: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

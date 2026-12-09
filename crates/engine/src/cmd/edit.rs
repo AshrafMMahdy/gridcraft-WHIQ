@@ -169,18 +169,6 @@ pub(crate) fn parse_entry(input: &str) -> std::result::Result<(gridcraft_formula
     Err(format!("{} at character {at}", err.msg))
 }
 
-/// WHIQ: the syntax or argument-count error of formula input (`None`: not a formula, or one that
-/// would be stored), as [`input_to_cell`] reports it but without the cell.
-pub(crate) fn entry_error(input: &str) -> Option<String> {
-    if !is_formula_input(input) {
-        return None;
-    }
-    match parse_entry(input) {
-        Err(m) => Some(m),
-        Ok((e, _)) => check_arg_counts(&e).err().map(|e| e.to_string()),
-    }
-}
-
 /// `There's a problem with this formula in Sheet1!B2 (=SUM(1,,): …`, the input shortened.
 fn formula_problem(wb: &gridcraft_model::Workbook, sheet: usize, at: CellRef, input: &str, msg: &str) -> EngineError {
     let name = wb.sheet(sheet).map(|s| gridcraft_formula::quote_sheet(&s.name)).unwrap_or_default();

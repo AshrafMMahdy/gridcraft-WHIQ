@@ -1,6 +1,6 @@
 //! WHIQ item 29.8 (owner, 2026-11-30): the tools an agent is given, in the vocabulary GridCraft, WordCraft and DeckCraft share
 //! (`new`, `open`, `save`, `close`, `inspect`, `render`, `execute`, with `list_commands`, `batch`, `export_markdown`,
-//! `server_status`, `job_status`, `cancel`), plus the workbook's own basics (`build_workbook`, `read_range`, `write_range`).
+//! `server_status`, `job_status`, `cancel`), plus the workbook's own basics (`read_range`, `write_range`).
 //! Everything else is one of the engine's commands, run with `execute` or in a `batch`. A tool that was a command under a second
 //! name is gone as a tool; where it did more than its command (a check, a default, an answer that says what was done), that rule
 //! now runs when the command is called (`route`), so nothing it did is lost. The old tools stay inside as the implementations the
@@ -21,7 +21,6 @@ pub const AGENT_TOOLS: &[&str] = &[
     "open",
     "save",
     "close",
-    "build_workbook",
     "inspect",
     "read_range",
     "write_range",
@@ -223,7 +222,7 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
          says their params). E.g. {\"command\": \"home.insertRows\", \"params\": {\"rows\": \"Data!5:7\"}}, {\"command\": \"format.range\", \
          \"params\": {\"range\": \"A1:D1\", \"bold\": true, \"fillColor\": \"#DDEBF7\"}}, {\"command\": \"data.sort\", \"params\": {\"range\": \
          \"A1:D50\", \"keys\": [\"C desc\"]}}. A parameter the command does not read is refused. Opening, creating, saving and closing \
-         are the tools new / open / build_workbook / save / close.",
+         are the tools new / open / save / close.",
     ),
     ("new", "Create a new workbook and make it active: blank, or a built-in sample (\"budget\", \"sales\", \"grades\")."),
     (
@@ -251,7 +250,6 @@ const LIFECYCLE: &[(&str, &str)] = &[
     ("file.open", "open"),
     ("file.openBytes", "open"),
     ("file.new", "new"),
-    ("file.build", "build_workbook"),
     ("file.save", "save"),
     ("file.saveAs", "save"),
     ("file.close", "close"),
@@ -427,11 +425,17 @@ pub fn route(
             let bad = |e: String| err("invalid_argument", format!("data.sort: {e}"), "each key is a column letter (\"B\") or {column: \"B\", order: \"asc\" | \"desc\"}");
             match a.get("keys").and_then(Value::as_array).ok_or_else(|| "`keys` must be an array".to_string()).and_then(|k| crate::tools::sort_keys(k)) {
                 Err(e) => Err(bad(e)),
-                Ok(keys) => {
+                Ok(keys) => (|| {
                     let mut q = p.clone();
                     q["keys"] = Value::Array(keys);
-                    run(b, "data.sort", q).map_err(|e| classify(b, e))
-                }
+                    // (item 63, 2026-12-09) a range on another sheet is selected first, as Excel's sort and data.filterBy do: the
+                    // command sorts the active sheet (the prefix was dropped and the active sheet's cells sorted)
+                    if let Some(r) = q.get("range").and_then(Value::as_str).filter(|r| r.contains('!')) {
+                        exec(b, "selection.set", json!({"range": r}))?;
+                    }
+                    run(b, "data.sort", q)
+                })()
+                .map_err(|e| classify(b, e)),
             }
         }
         // `range` names the cells to filter (AutoFilter on its region); the command filters the selection's region
@@ -586,7 +590,7 @@ pub fn touched(before: &[crate::backend::DocState], after: &[crate::backend::Doc
 // ------------------------------------------------------------------ the instructions
 
 pub const INSTRUCTIONS: &str = "GridCraft is a spreadsheet app (an Excel clone). Cells use A1 notation (\"B2\", \"A1:D10\", \
-\"Sheet2!A1:B3\"). The tools: new / open / build_workbook make or open a workbook and answer with its `document` handle — pass it \
+\"Sheet2!A1:B3\"). The tools: new / open make or open a workbook and answer with its `document` handle — pass it \
 as `document` to act on that workbook while others are open (default: the active one); save writes it (its own formats save it, any \
 other — PDF, CSV, HTML — writes a copy); close frees one. read_range reads values (formulas: true the formulas, formatted: true \
 the displayed text), write_range writes a block (strings starting with = are formulas), export_markdown reads any size as text, \

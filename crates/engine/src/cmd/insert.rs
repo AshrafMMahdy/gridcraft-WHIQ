@@ -99,7 +99,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Data Series",
             ["Chart Design", "Type"],
             None,
-            "{chart?: id, sheet?, series: 1-based number, type?: column|bar|line|area|scatter, subtype?, secondary?: bool (plot on the secondary axis), name?, values?, categories?, color?: \"#RRGGBB\"} (a series of its own type or on the secondary axis makes the chart a combo)",
+            "{chart?: id, sheet?, series: 1-based number (the number after the last adds a series, as Select Data ▸ Add; it needs `values`), type?: column|bar|line|area|scatter, subtype?, secondary?: bool (plot on the secondary axis), name?, values?, categories?, color?: \"#RRGGBB\", scatter only: line?: bool, markers?: bool, lineWidth?: pt} (a series of its own type or on the secondary axis makes the chart a combo)",
             has_doc,
             chart_set_series
         ),
@@ -933,12 +933,10 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
 
 /// WHIQ: the scatter line options of a chart spec, `line`, `markers`, `line_width` (points,
 /// also `lineWidth`) and `color` ("#RRGGBB"), on the chart and on each of `per_series` (which
-/// win). `line_default` applies when neither says (build_workbook's `scatter`: true, Excel's
-/// "Scatter with Straight Lines and Markers"); markers default to on, except on a `ScatterLines`
-/// chart without a `line_default`. Every styled series gets its colour (the renderer's palette
+/// win); markers default to on, except on a `ScatterLines` chart. Every styled series gets its colour (the renderer's palette
 /// colour of its index when none is given), so the file and the rendered chart agree. Other
 /// chart kinds and specs without any of the options are left as they are.
-pub fn apply_scatter_lines(chart: &mut Chart, c: &Json, per_series: &[Json], line_default: Option<bool>, theme: &Theme) -> Result<()> {
+pub fn apply_scatter_lines(chart: &mut Chart, c: &Json, per_series: &[Json], theme: &Theme) -> Result<()> {
     if !matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines) {
         return Ok(());
     }
@@ -957,7 +955,7 @@ pub fn apply_scatter_lines(chart: &mut Chart, c: &Json, per_series: &[Json], lin
         }
     };
     let any = |p: &Json| ["line", "markers", "line_width", "lineWidth"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
-    if line_default.is_none() && !any(c) && !per_series.iter().any(any) {
+    if !any(c) && !per_series.iter().any(any) {
         return Ok(());
     }
     let none = Json::Null;
@@ -965,8 +963,8 @@ pub fn apply_scatter_lines(chart: &mut Chart, c: &Json, per_series: &[Json], lin
     let lines_kind = chart.kind == ChartKind::ScatterLines;
     for (i, se) in chart.series.iter_mut().enumerate() {
         let sp = per_series.get(i).unwrap_or(&none);
-        let line = bool_param(sp, "line").or(c_line).or(line_default).unwrap_or(lines_kind);
-        let markers = bool_param(sp, "markers").or(c_markers).unwrap_or(!lines_kind || line_default.is_some());
+        let line = bool_param(sp, "line").or(c_line).unwrap_or(lines_kind);
+        let markers = bool_param(sp, "markers").or(c_markers).unwrap_or(!lines_kind);
         se.line = Some(line);
         se.markers = Some(markers);
         se.line_width = width(sp)?.or(c_width);
@@ -1016,7 +1014,7 @@ fn insert_chart(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
     }
-    apply_scatter_lines(&mut chart, p, &[], None, &theme)?;
+    apply_scatter_lines(&mut chart, p, &[], &theme)?;
     let id = chart.id;
     // WHIQ (item 26, B10): the answer says where the chart went and its size (two columns right of the data and 480 x 288 points
     // when `at` and a size are not given: Excel's defaults)
@@ -1059,6 +1057,43 @@ fn apply_series_spec(se: &mut Series, sp: &Json, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// WHIQ (item 63.3): Format Data Series › Line and Marker for one series of a scatter chart — `line`, `markers`, `lineWidth`
+/// (points) — as `insert.chart` takes them for the chart; a series added to a scatter takes the first series' line and markers, as
+/// Excel gives a new series its chart's format. On any other chart they are refused (only a scatter's series carry them).
+fn scatter_series_format(c: &mut Chart, i: usize, adding: bool, p: &Json, theme: &Theme) -> Result<()> {
+    const CMD: &str = "chart.setSeries";
+    let asked = ["line", "markers", "lineWidth", "line_width"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+    if !matches!(c.kind, ChartKind::Scatter | ChartKind::ScatterLines) {
+        return if asked { Err(bad(CMD, "`line`, `markers` and `lineWidth` are a scatter series' format: this chart is not a scatter")) } else { Ok(()) };
+    }
+    let (line0, markers0) = c.series.first().map_or((None, None), |f| (f.line, f.markers));
+    let Some(se) = c.series.get_mut(i) else { return Ok(()) };
+    if adding {
+        se.line = se.line.or(line0);
+        se.markers = se.markers.or(markers0);
+    }
+    if let Some(v) = bool_param(p, "line") {
+        se.line = Some(v);
+    }
+    if let Some(v) = bool_param(p, "markers") {
+        se.markers = Some(v);
+    }
+    if let Some(w) = f64_param(p, "lineWidth").or_else(|| f64_param(p, "line_width")) {
+        // (item 26, B11: 0.25 to 20 points, Excel's line widths, as insert.chart's `lineWidth`)
+        if !(w.is_finite() && (0.25..=20.0).contains(&w)) {
+            return Err(bad(CMD, format!("`lineWidth` is a width in points from 0.25 to 20 (got {w}), e.g. 2.25")));
+        }
+        se.line_width = Some(w as f32);
+    }
+    // a styled series without a colour gets the palette colour of its place, so the file and the picture agree (apply_scatter_lines)
+    if (se.line.is_some() || se.markers.is_some()) && se.color.is_none() {
+        let [r, g, b, _] = gridcraft_chart::series_color(theme, i);
+        se.color = Some(Color::rgb(r, g, b));
+    }
+    c.kind = if c.series.iter().any(|x| x.line == Some(true)) { ChartKind::ScatterLines } else { ChartKind::Scatter };
+    Ok(())
+}
+
 /// WHIQ `chart.setSeries`: one series of an existing chart: its type, axis, data or colour. A
 /// series on the secondary axis or of a type of its own makes the chart a combo.
 fn chart_set_series(s: &mut Session, p: &Json) -> Result<Json> {
@@ -1066,10 +1101,16 @@ fn chart_set_series(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
     let n = s.doc()?.wb.sheet(si).and_then(|sh| sh.charts.get(ci)).map_or(0, |c| c.series.len());
     let k = u32_param(p, "series").map(|v| v as usize).ok_or_else(|| bad(CMD, format!("missing `series`: the series' number, 1 to {n}")))?;
-    if k == 0 || k > n {
-        return Err(bad(CMD, format!("`series` is a number from 1 to {n} (got {k})")));
+    // WHIQ (item 63.3, 2026-12-09): the number after the last adds a series, as Excel's Select Data ▸ Add; it needs its values.
+    if k == 0 || k > n + 1 {
+        return Err(bad(CMD, format!("`series` is a number from 1 to {n}, or {} to add one (got {k})", n + 1)));
+    }
+    let adding = k == n + 1;
+    if adding && str_param(p, "values").is_none_or(|v| v.trim().is_empty()) {
+        return Err(bad(CMD, format!("series {k} is a new one: give its `values` (a range, e.g. \"Sheet1!C2:C9\")")));
     }
     edit(s, |cx| {
+        let theme = cx.wb.theme.clone();
         let sh = cx.sheet_mut(si)?;
         let Some(c) = sh.charts.get_mut(ci) else { return Ok(Json::Null) };
         if matches!(c.kind, ChartKind::Pie | ChartKind::Doughnut) && bool_param(p, "secondary") == Some(true) {
@@ -1077,9 +1118,13 @@ fn chart_set_series(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let base = c.kind;
         let first = c.series.first().and_then(|x| x.kind);
+        if adding {
+            c.series.push(Series::default());
+        }
         if let Some(se) = c.series.get_mut(k - 1) {
             apply_series_spec(se, p, CMD)?;
         }
+        scatter_series_format(c, k - 1, adding, p, &theme)?;
         if c.kind != ChartKind::Combo && c.series.iter().any(|x| x.secondary || x.kind.is_some_and(|kk| kk != base)) {
             for se in c.series.iter_mut().filter(|x| x.kind.is_none()) {
                 se.kind = Some(base);

@@ -182,8 +182,6 @@ const TOOL_ALIASES: &[(&str, &str)] = &[
     ("workbookinfo", "inspect"),
     ("png", "render"),
     ("renderpng", "render"),
-    ("build", "build_workbook"),
-    ("createworkbook", "build_workbook"),
 ];
 
 /// The tool `name` means: exact, then case/spelling-insensitive, then an alias.
