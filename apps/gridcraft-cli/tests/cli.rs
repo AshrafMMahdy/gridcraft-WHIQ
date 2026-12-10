@@ -136,19 +136,22 @@ fn mcp_over_stdio() {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
-        writeln!(
-            stdin,
-            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"evaluate_formula","arguments":{{"formula":"=6*7"}}}}}}"#
-        )
-        .unwrap();
+        // (a formula through the tools of now: evaluate_formula went in item 29; the test still called it)
+        for (id, name, args) in [
+            (2, "new", r#"{}"#),
+            (3, "execute", r#"{"command":"cell.set","params":{"cell":"A1","input":"=6*7"}}"#),
+            (4, "read_range", r#"{"range":"A1"}"#),
+        ] {
+            writeln!(stdin, r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#).unwrap();
+        }
     }
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines.len(), 4, "{text}");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "gridcraft");
-    assert!(lines[1]["result"]["content"][0]["text"].as_str().unwrap().contains("42"));
+    assert!(lines[3]["result"]["content"][0]["text"].as_str().unwrap().contains("42"), "{text}");
 }
 
 #[test]
