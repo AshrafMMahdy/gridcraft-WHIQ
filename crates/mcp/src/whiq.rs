@@ -989,7 +989,10 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
             ));
         }
     };
-    let (mut a, mut fixes) = contract::normalize_args(&def["inputSchema"], raw);
+    let (mut a, mut fixes) = match contract::normalize_args(&def["inputSchema"], raw) {
+        Ok(fit) => fit,
+        Err((reason, next)) => return ToolResult::failure(&ToolError::new("invalid_argument", format!("{name}: {reason}"), next)),
+    };
     warnings.append(&mut fixes);
     // `continue_from` (the shared continuation) on a tool that pages with `offset`.
     if def["inputSchema"]["properties"]["offset"].is_object()
@@ -1563,7 +1566,7 @@ fn batch(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Va
             "pass {\"commands\": [{\"command\": \"range.setValues\", \"params\": {\"range\": \"A1\", \"values\": [[1, 2]]}}, {\"command\": \"format.range\", \"params\": {\"range\": \"A1:B1\", \"bold\": true}}]}",
         ));
     }
-    let keep_going = a.get("keepGoing").or_else(|| a.get("keep_going")).and_then(Value::as_bool).unwrap_or(false);
+    let keep_going = a.get("keepGoing").and_then(Value::as_bool).unwrap_or(false);
     let transactional = a.get("transactional").and_then(Value::as_bool).unwrap_or(!keep_going);
     let total = ops.len();
     let label = format!("Batch ({total} operations)");
@@ -1644,8 +1647,8 @@ pub(crate) fn paged(v: Value, a: &Args) -> Value {
     contract::page(v, offset, limit)
 }
 
-/// execute_command with the command id matched in any spelling.
-fn execute_command(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Value, ToolError> {
+/// execute_command: the command by its exact id.
+fn execute_command(b: &mut dyn Backend, a: &Args, _warnings: &mut Vec<String>) -> Result<Value, ToolError> {
     let cmd = a.get("command").and_then(Value::as_str).unwrap_or("").to_string();
     let p = match a.get("params") {
         None | Some(Value::Null) => json!({}),
@@ -1661,20 +1664,8 @@ fn execute_command(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) ->
     if let Some(r) = crate::agent::route(b, &cmd, &p, &run) {
         return r;
     }
-    match run(b, &cmd, p.clone()) {
-        Ok(v) => Ok(v),
-        Err(e) if e.contains("unknown command") => {
-            let ids = command_ids(b);
-            let sq = contract::squash(&cmd);
-            if let Some(id) = ids.iter().find(|i| contract::squash(i) == sq) {
-                warnings.push(format!("command `{cmd}` was read as `{id}`"));
-                let id = id.clone();
-                return run(b, &id, p).map_err(|e| classify(b, "execute_command", a, &e));
-            }
-            Err(classify(b, "execute_command", a, &e))
-        }
-        Err(e) => Err(classify(b, "execute_command", a, &e)),
-    }
+    // (item 64, rule A: a command by its exact id; another spelling was read as a command, and is refused with the closest ids)
+    run(b, &cmd, p).map_err(|e| classify(b, "execute_command", a, &e))
 }
 
 fn command_ids(b: &mut dyn Backend) -> Vec<String> {
@@ -1997,7 +1988,7 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         } else if m.contains("header of column") {
             "shorten the header, then create the table again"
         } else {
-            "send the text again in parts, one cell each (write_range takes a row of them)"
+            "send the text again in parts, one cell each (range.setValues takes a row of them)"
         };
         return ToolError::new("invalid_argument", msg, next);
     }

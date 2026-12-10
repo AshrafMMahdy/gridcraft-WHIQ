@@ -3,11 +3,9 @@
 //! - Every error is a [`ToolError`]: a `code`, a one-line `reason` and a `next_step` an agent can
 //!   act on, plus extra fields (`retry_after_ms`, `closest`, `recovered_path`…). It reaches the
 //!   caller as an `isError` tool result whose `structuredContent` is `{"error": {…}}`.
-//! - Inputs are forgiving where that is safe ([`normalize_tool_name`], [`normalize_args`]): tool
-//!   names and argument keys match case-insensitively in any spelling (`readRange`,
-//!   `read-range`), obvious synonyms are accepted (`file` for `path`), scalar types are coerced
-//!   (`"true"`, `"12"`), enum values match without regard to case, and unknown arguments are
-//!   dropped with a warning instead of failing the call.
+//! - Inputs are taken by their names ([`normalize_tool_name`], [`normalize_args`]; WHIQ item 64, rule A): a tool, a command or an
+//!   argument in another spelling, a synonym or an unknown argument is refused with the closest names; an enum value matches
+//!   without regard to case (said), a value of another type is refused in words.
 //! - Oversized results are trimmed ([`trim_result`]) with `truncated: true` and a `continue_from`
 //!   the agent passes back to get the rest.
 
@@ -155,64 +153,11 @@ pub fn closest<'a>(wanted: &str, candidates: impl IntoIterator<Item = &'a str>, 
     scored.into_iter().filter(|(s, _)| *s <= limit).take(n).map(|(_, c)| c).collect()
 }
 
-/// Other names agents use for a tool.
-const TOOL_ALIASES: &[(&str, &str)] = &[
-    ("status", "server_status"),
-    ("serverinfo", "server_status"),
-    ("health", "server_status"),
-    ("job", "job_status"),
-    ("getjob", "job_status"),
-    ("jobresult", "job_status"),
-    ("openfile", "open"),
-    ("load", "open"),
-    ("saveas", "save"),
-    ("savefile", "save"),
-    ("read", "read_range"),
-    ("readcells", "read_range"),
-    ("getrange", "read_range"),
-    ("getvalues", "read_range"),
-    ("write", "write_range"),
-    ("writecells", "write_range"),
-    ("setrange", "write_range"),
-    ("setvalues", "write_range"),
-    ("setcells", "write_range"),
-    ("command", "execute"),
-    ("run", "execute"),
-    ("runcommand", "execute"),
-    ("workbookinfo", "inspect"),
-    ("png", "render"),
-    ("renderpng", "render"),
-];
-
-/// The tool `name` means: exact, then case/spelling-insensitive, then an alias.
+/// The tool `name` means: its exact name (WHIQ item 64, rule A: another case or spelling, or another name for it, was read as the
+/// tool; it is refused now with the closest names).
 pub fn normalize_tool_name(name: &str, known: &[String]) -> Option<String> {
-    if known.iter().any(|k| k == name) {
-        return Some(name.to_string());
-    }
-    let s = squash(name);
-    if let Some(k) = known.iter().find(|k| squash(k) == s) {
-        return Some(k.clone());
-    }
-    TOOL_ALIASES.iter().find(|(a, _)| *a == s).map(|(_, t)| t.to_string()).filter(|t| known.iter().any(|k| k == t))
+    known.iter().find(|k| *k == name).cloned()
 }
-
-/// Other names agents give arguments, by squashed name.
-const ARG_SYNONYMS: &[(&str, &[&str])] = &[
-    ("path", &["file", "filename", "filepath", "file_path", "output", "out", "outputpath", "outpath", "destination", "dest", "target"]),
-    ("range", &["address", "ref", "reference", "cells", "area", "rangeaddress", "a1"]),
-    ("cell", &["address", "ref", "reference", "celladdress", "at"]),
-    ("sheet", &["sheetname", "worksheet", "tab", "sheetid"]),
-    ("values", &["data", "rows", "matrix", "cells", "value"]),
-    ("input", &["value", "formula", "text", "content"]),
-    ("formula", &["expression", "expr", "input"]),
-    ("command", &["id", "commandid", "name", "cmd"]),
-    ("params", &["parameters", "args", "arguments", "options"]),
-    ("type", &["charttype", "kind"]),
-    ("job_id", &["id", "job", "jobid"]),
-    ("offset", &["continuefrom", "skip", "start"]),
-    ("name", &["newname", "title"]),
-    ("search", &["query", "filter", "q"]),
-];
 
 /// A JSON-Schema property's accepted types.
 fn types_of(p: &Value) -> Vec<String> {
@@ -252,44 +197,31 @@ fn coerce(p: &Value, v: &Value) -> Option<Value> {
     }
 }
 
-/// Fit `args` to the tool's input schema. Returns the arguments to use and the warnings about
-/// what was changed (renamed keys, coerced values, dropped unknown keys). Global arguments
-/// ([`GLOBAL_ARGS`]) are left out of the result; read them from the original.
-pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
+/// Fit `args` to the tool's input schema: each argument by its exact name (WHIQ item 64, rule A: another spelling or a synonym was
+/// read as an argument, and an unknown one dropped with a warning; both are refused now, naming the closest arguments). Returns the
+/// arguments to use and the warnings about what was read otherwise (an enum value in another case). Global arguments
+/// ([`GLOBAL_ARGS`]) and `continue_from` on a tool that pages with `offset` are left out of the result; read them from the original.
+pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> Result<(Map<String, Value>, Vec<String>), (String, String)> {
     let props = schema["properties"].as_object().cloned().unwrap_or_default();
     let mut out = Map::new();
     let mut warnings = Vec::new();
-    let by_squash: Vec<(String, String)> = props.keys().map(|k| (squash(k), k.clone())).collect();
-    // Exact names first, so a synonym never takes the place of a key given exactly.
     for (k, v) in args {
         if props.contains_key(k) {
             out.insert(k.clone(), v.clone());
-        }
-    }
-    for (k, v) in args {
-        if props.contains_key(k) || GLOBAL_ARGS.contains(&k.as_str()) {
             continue;
         }
-        let sk = squash(k);
-        let target = by_squash.iter().find(|(s, _)| *s == sk).map(|(_, k)| k.clone()).or_else(|| {
-            ARG_SYNONYMS
-                .iter()
-                .filter(|(prop, _)| props.contains_key(*prop))
-                .find(|(_, syns)| syns.iter().any(|s| squash(s) == sk))
-                .map(|(prop, _)| prop.to_string())
-        });
-        match target {
-            Some(t) if !out.contains_key(&t) => {
-                warnings.push(format!("argument `{k}` was read as `{t}`"));
-                out.insert(t, v.clone());
-            }
-            Some(t) => warnings.push(format!("argument `{k}` was ignored: `{t}` is given already")),
-            None => {
-                let near = closest(k, props.keys().map(String::as_str), 1);
-                let hint = near.first().map(|n| format!(" (did you mean `{n}`?)")).unwrap_or_default();
-                warnings.push(format!("unknown argument `{k}` was ignored{hint}"));
-            }
+        if GLOBAL_ARGS.contains(&k.as_str()) || (k == "continue_from" && props.contains_key("offset")) {
+            continue;
         }
+        let mut names: Vec<&str> = props.keys().map(String::as_str).chain(GLOBAL_ARGS.iter().copied()).collect();
+        names.sort_unstable();
+        let near = closest(k, props.keys().map(String::as_str), 2);
+        let next = if near.is_empty() {
+            format!("the tool takes: {}", names.join(", "))
+        } else {
+            format!("send it as {} (the tool takes: {})", near.join(" or "), names.join(", "))
+        };
+        return Err((format!("`{k}` is not an argument of this tool; nothing was done"), next));
     }
     for (k, v) in out.iter_mut() {
         let Some(p) = props.get(k) else { continue };
@@ -298,7 +230,7 @@ pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> (Map<String,
             *v = c;
         }
     }
-    (out, warnings)
+    Ok((out, warnings))
 }
 
 // ---------------------------------------------------------------- trimming
@@ -448,31 +380,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_match_in_any_spelling() {
-        let known: Vec<String> = ["read_range", "server_status", "write_range"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(normalize_tool_name("readRange", &known).as_deref(), Some("read_range"));
-        assert_eq!(normalize_tool_name("READ-RANGE", &known).as_deref(), Some("read_range"));
-        assert_eq!(normalize_tool_name("status", &known).as_deref(), Some("server_status"));
-        assert_eq!(normalize_tool_name("setValues", &known).as_deref(), Some("write_range"));
-        assert_eq!(normalize_tool_name("nope", &known), None);
+    fn names_are_taken_exactly() {
+        let known: Vec<String> = ["read_range", "server_status"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(normalize_tool_name("read_range", &known).as_deref(), Some("read_range"));
+        for other in ["readRange", "READ-RANGE", "status", "setValues", "nope"] {
+            assert_eq!(normalize_tool_name(other, &known), None, "{other}");
+        }
         assert_eq!(closest("reed_range", known.iter().map(String::as_str), 1), vec!["read_range".to_string()]);
     }
 
     #[test]
-    fn arguments_are_forgiven() {
+    fn arguments_are_taken_by_their_names_and_others_refused() {
         let schema = json!({"type": "object", "properties": {
             "range": {"type": "string"}, "formulas": {"type": "boolean"}, "steps": {"type": "integer"},
             "kind": {"type": "string", "enum": ["bar", "line"]},
             "values": {"type": "array", "items": {"type": "array"}},
         }});
-        // a name in another spelling and an enum value in another case are read (and said); a value of another type is left for the
-        // schema check to refuse (WHIQ item 26: "true" was true, "3" was 3, a flat list one row); 3.0 is the integer 3
-        let args = json!({"Range": "A1", "formulas": "true", "steps": 3.0, "kind": "Bar", "bogus": 1, "values": [1, 2]});
-        let (out, w) = normalize_args(&schema, args.as_object().unwrap());
+        // an enum value in another case is read (and said); a value of another type is left for the schema check to refuse (WHIQ
+        // item 26: "true" was true, "3" was 3, a flat list one row); 3.0 is the integer 3
+        let args = json!({"range": "A1", "formulas": "true", "steps": 3.0, "kind": "Bar", "values": [1, 2]});
+        let (out, w) = normalize_args(&schema, args.as_object().unwrap()).unwrap();
         assert_eq!(Value::Object(out), json!({"range": "A1", "formulas": "true", "steps": 3, "kind": "bar", "values": [1, 2]}));
-        assert!(w.iter().any(|w| w.contains("unknown argument `bogus`")), "{w:?}");
-        let (out, _) = normalize_args(&json!({"properties": {"path": {"type": "string"}}}), json!({"file": "a.xlsx"}).as_object().unwrap());
-        assert_eq!(out["path"], "a.xlsx");
+        assert!(w.iter().any(|w| w.contains("`kind`")), "{w:?}");
+        // (item 64, rule A) another spelling, a synonym or an unknown name is refused with the closest names
+        for (sent, near) in [("Range", "range"), ("bogus", ""), ("file", "")] {
+            let (reason, next) = normalize_args(&schema, json!({sent: 1}).as_object().unwrap()).unwrap_err();
+            assert!(reason.contains(&format!("`{sent}` is not an argument")) && next.contains(near), "{reason} / {next}");
+        }
+        let (_, next) = normalize_args(&json!({"properties": {"path": {"type": "string"}}}), json!({"file": "a.xlsx"}).as_object().unwrap()).unwrap_err();
+        assert!(next.contains("path"), "{next}");
+        // continue_from on a tool that pages with offset, and the global arguments, pass
+        let paged = json!({"properties": {"offset": {"type": "integer"}}});
+        assert!(normalize_args(&paged, json!({"continue_from": 5, "caller": "x"}).as_object().unwrap()).is_ok());
     }
 
     #[test]

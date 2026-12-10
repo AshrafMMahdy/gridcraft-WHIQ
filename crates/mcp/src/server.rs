@@ -193,9 +193,6 @@ impl Server {
             // A tool result the agent sees (as in every craft app), not a protocol error.
             return response(id, crate::tools::ToolResult::failure(&e).to_value());
         };
-        if name != asked {
-            self.state.call_warnings.push(format!("tool `{asked}` was read as `{name}`"));
-        }
         let inner = crate::agent::to_internal(&name, &args);
         response(id, run_tool(self.backend.as_mut(), &mut self.state, &inner, &args).to_value())
     }

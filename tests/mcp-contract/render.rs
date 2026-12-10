@@ -42,13 +42,13 @@ fn ink(png: &[u8], x0: u32, x1: u32, y0: u32, y1: u32) -> (usize, usize) {
 
 fn arabic_sheet(m: &mut Mcp) {
     m.ok(
-        "write_range",
-        json!({"range": "A1", "values": [
+        "execute",
+        json!({"command": "range.setValues", "params": {"range": "A1", "values": [
             ["البند", "الكمية", "السعر", "الإجمالي"],
             ["أعمال الخرسانة", 120, 350.5, "=B2*C2"],
             ["Steel works حديد", 45, 1200, "=B3*C3"],
             ["المجموع", null, null, "=SUM(D2:D3)"],
-        ]}),
+        ]}}),
     );
     m.ok("execute", json!({"command": "home.columnWidth", "params": {"cols": "A:D", "chars": 20}}));
 }
@@ -142,7 +142,7 @@ fn pdf_page_setup() {
     for i in 1..=150 {
         rows.push(json!([format!("Row {i}"), i, 2.5, format!("=B{}*C{}", i + 1, i + 1), "n", "m", "w", "c", "t", "f"]));
     }
-    m.ok("write_range", json!({"range": "A1", "values": rows}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": rows}}));
     let v = m.ok("save", json!({"path": "setup.pdf", "paper": "A4", "orientation": "landscape", "fit_width": true, "repeat_header_rows": "1:1", "footer": "&CPage &P of &N"}),
     );
     let pages = v["pages"].as_u64().unwrap();

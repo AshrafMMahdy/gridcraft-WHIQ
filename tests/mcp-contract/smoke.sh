@@ -19,7 +19,7 @@ cat > "$REQ" <<'JSON'
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"server_status","arguments":{}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"new","arguments":{}}}
 {"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"execute","arguments":{"command":"sheet.rename","params":{"sheet":0,"name":"البنود"}}}}
-{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"write_range","arguments":{"range":"A1","values":[["البند","الكمية","السعر","الإجمالي"],["أعمال الخرسانة",120,350.5,"=B2*C2"],["Steel works حديد",45,1200,"=B3*C3"],["المجموع","=SUM(B2:B3)",null,"=SUM(D2:D3)"]]}}}
+{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"execute","arguments":{"command":"range.setValues","params":{"range":"A1","values":[["البند","الكمية","السعر","الإجمالي"],["أعمال الخرسانة",120,350.5,"=B2*C2"],["Steel works حديد",45,1200,"=B3*C3"],["المجموع","=SUM(B2:B3)",null,"=SUM(D2:D3)"]]}}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"batch","arguments":{"commands":[{"command":"view.rightToLeft","params":{"on":true}},{"command":"home.columnWidth","params":{"cols":"A:A","chars":22}},{"command":"home.numberFormat","params":{"range":"B2:B4","format":"#,##0"}},{"command":"home.numberFormat","params":{"range":"C2:D4","format":"#,##0.00"}},{"command":"view.freezePanes","params":{"cell":"A2"}},{"command":"insert.table","params":{"range":"A1:D4","header":true,"style":"TableStyleMedium2"}},{"command":"insert.chart","params":{"range":"B2:B3","type":"column","title":"الكمية","at":"F2"}},{"command":"chart.setSeries","params":{"series":1,"name":"الكمية","values":"$B$2:$B$3","categories":"$A$2:$A$3"}},{"command":"file.properties","params":{"title":"تقرير"}}]}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"save","arguments":{"path":"report.xlsx"}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_range","arguments":{"range":"D4"}}}
@@ -27,7 +27,7 @@ cat > "$REQ" <<'JSON'
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"save","arguments":{"path":"report.pdf","paper":"A4","orientation":"landscape","fit_width":true,"repeat_header_rows":"1:1"}}}
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"save","arguments":{"path":"customer.xlsx"}}}
 {"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"save","arguments":{"path":"/etc/nope.xlsx"}}}
-{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"readRange","arguments":{"Range":"A1:B2","bogus":1}}}
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"read_range","arguments":{"range":"A1:B2","bogus":1}}}
 {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"execute","arguments":{"command":"formulas.recalculate"}}}
 {"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"cancel","arguments":{}}}
 {"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"open","arguments":{"path":"pivot.xlsx"}}}
@@ -71,7 +71,7 @@ check 6 '"isError":false.*"width"' "render PNG of the sheet"
 check 7 '"isError":false.*"pages"' "save as PDF with page setup"
 check 8 'OLD_customer.xlsx' "save over an existing file renames it OLD_"
 check 9 '"code":"outside_root"' "a path outside the write root is refused with a next step"
-check 10 '"isError":false.*"warnings"' "forgiving tool name and arguments"
+check 10 '"isError":true.*`bogus` is not an argument' "an unknown argument refused in words"
 check 11 '"errorCount":0' "formulas.recalculate"
 check 12 '"status":"not_running"' "cancel with nothing running says so"
 check 13 '"isError":false' "open a workbook with a PivotTable and slicers"

@@ -29,7 +29,7 @@ fn sheet_book(m: &mut Mcp, sheets: &[(&str, Value)]) -> String {
             json!({"command": "home.insertSheet", "params": {"name": name, "before": i}})
         };
         m.ok("execute", json!({"command": cmd["command"], "params": cmd["params"], "document": doc}));
-        m.ok("write_range", json!({"range": format!("'{name}'!A1"), "values": rows, "document": doc}));
+        m.ok("execute", json!({"command": "range.setValues", "params": {"range": format!("'{name}'!A1"), "values": rows}, "document": doc}));
     }
     m.ok("execute", json!({"command": "sheet.activate", "params": {"sheet": 0}, "document": doc}));
     doc
@@ -160,7 +160,7 @@ fn busy_and_jobs() {
     // The result stays available.
     assert_eq!(m.ok("job_status", json!({"job_id": job}))["result"]["slept_ms"], 2500);
     // async: true runs anything as a job from the start.
-    let h = m.ok("write_range", json!({"range": "A1", "values": [[1, 2], [3, 4]], "async": true}));
+    let h = m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [[1, 2], [3, 4]]}, "async": true}));
     let job = h["job_id"].as_str().unwrap().to_string();
     let done = m.finish_job(&job, 30);
     assert_eq!(done["status"], "done", "{done}");
@@ -196,7 +196,7 @@ fn oversized_results_are_trimmed() {
     let dir = folder("oversized");
     let mut m = start(&dir, &["--max-read-cells", "500"]);
     let rows: Vec<Value> = (0..120).map(|r| Value::Array((0..10).map(|c| json!(r * 10 + c)).collect())).collect();
-    m.ok("write_range", json!({"range": "A1", "values": rows}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": rows}}));
     let mut got: Vec<Value> = vec![];
     let mut next: Option<String> = None;
     for _ in 0..10 {
@@ -288,7 +288,7 @@ fn answer_size_rule_pages_reads_and_saves_the_rest() {
 fn evicted_work_is_recovered() {
     let dir = folder("evict");
     let mut m = start(&dir, &["--idle-evict-secs", "1"]);
-    m.ok("write_range", json!({"range": "A1", "values": [["kept", 42]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["kept", 42]]}}));
     std::thread::sleep(Duration::from_millis(2200));
     let e = m.err("read_range", json!({"range": "A1:B1"}));
     assert_eq!(e["code"], "evicted", "{e}");
@@ -313,7 +313,7 @@ fn evicted_work_is_recovered() {
 fn a_failed_auto_save_says_the_work_is_lost_and_refuses_the_save() {
     let dir = folder("evict-lost");
     let mut m = start(&dir, &["--idle-evict-secs", "1"]);
-    m.ok("write_range", json!({"range": "A1", "values": [["not saved anywhere"]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["not saved anywhere"]]}}));
     // the write root is no longer a folder: the auto-save cannot be written
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::write(&dir, b"a file where the folder was").unwrap();
@@ -365,7 +365,7 @@ fn item26_a_cell_takes_at_most_32767_characters() {
     assert!(e["next_step"].as_str().unwrap().contains("in parts"), "{e}");
     assert_eq!(m.ok("read_range", json!({"range": "B2"}))["values"], json!([[null]]));
     m.ok("execute", json!({"command": "cell.set", "params": {"cell": "B2", "input": "x".repeat(32_767)}}));
-    let e = m.err("write_range", json!({"range": "D1", "values": [["k".repeat(40_000)]]}));
+    let e = m.err("execute", json!({"command": "range.setValues", "params": {"range": "D1", "values": [["k".repeat(40_000)]]}}));
     assert!(e["reason"].as_str().unwrap().contains("D1 is 40,000 characters long"), "{e}");
     drop(m);
 }
@@ -382,7 +382,7 @@ fn item26_arguments_do_what_they_say_or_are_refused() {
     let e = m.err("execute", json!({"command": "home.deleteRows", "params": {"rows": "Data!1:1", "sheet": "Main"}}));
     assert!(e["reason"].as_str().unwrap().contains("give one sheet"), "{e}");
     // B15: header left out is true, as the tool says (a first row holding one number was guessed headerless: data pushed down)
-    m.ok("write_range", json!({"range": "Main!C1", "values": [["Name", 2026], ["a", 1], ["b", 2]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "Main!C1", "values": [["Name", 2026], ["a", 1], ["b", 2]]}}));
     m.ok("execute", json!({"command": "insert.table", "params": {"range": "Main!C1:D3"}}));
     // (a table's header cells are text, as in Excel; the data stays where it was)
     assert_eq!(m.ok("read_range", json!({"range": "Main!C1:D2"}))["values"], json!([["Name", "2026"], ["a", 1.0]]));
@@ -408,7 +408,7 @@ fn item26_arguments_do_what_they_say_or_are_refused() {
     // B52: a delete names what it deletes (it deleted the active sheet, or the last chart)
     assert!(m.err("execute", json!({"command": "home.deleteSheet", "params": {}}))["reason"].as_str().unwrap().contains("`sheet`"));
     // B10: the chart's place and size are in the answer (Excel's defaults when not given)
-    m.ok("write_range", json!({"range": "Main!F1", "values": [["a", 1], ["b", 2]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "Main!F1", "values": [["a", 1], ["b", 2]]}}));
     let c = m.ok("execute", json!({"command": "insert.chart", "params": {"range": "Main!F1:G2", "type": "column"}}));
     assert!(c["at"].is_string() && c["width"].as_f64() == Some(480.0) && c["height"].as_f64() == Some(288.0), "{c}");
     assert!(m.err("execute", json!({"command": "chart.delete", "params": {"sheet": "Main"}}))["reason"].as_str().unwrap().contains("say which chart"));
@@ -421,7 +421,7 @@ fn a_size_cut_read_range_names_the_rows_it_holds_and_skips_none() {
     let dir = folder("item26-read");
     let mut m = start(&dir, &[]);
     let rows: Vec<Value> = (1..=300).map(|i| json!([format!("{i:04} {}", "x".repeat(1000))])).collect();
-    m.ok("write_range", json!({"range": "A1", "values": rows}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": rows}}));
     let mut seen: Vec<String> = Vec::new();
     let mut range = "A1:A300".to_string();
     for _ in 0..20 {
@@ -484,7 +484,7 @@ fn a_cut_row_names_the_rows_after_it_and_a_cut_cell_is_said() {
     // wider than one read: 3 rows of 8 cells, 5 cells a read
     let mut m = start(&dir, &["--max-read-cells", "5"]);
     let rows: Vec<Value> = (1..=3).map(|r| Value::Array((0..8).map(|c| json!(format!("r{r}c{c}"))).collect())).collect();
-    m.ok("write_range", json!({"range": "A1", "values": rows}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": rows}}));
     let first = m.ok("read_range", json!({"range": "A1:H3"}));
     assert_eq!(first["range"], "A1:E1", "{first}");
     assert_eq!(first["next_range"], "Sheet1!F1:H1");
@@ -498,7 +498,7 @@ fn a_cut_row_names_the_rows_after_it_and_a_cut_cell_is_said() {
     // (a cell holds at most 32,767 characters, as in Excel: control characters, each "\u0001" in the answer, make a cell larger than an answer)
     let mut m = start(&dir, &[]);
     let long = |ch: char, n: usize| ch.to_string().repeat(n);
-    m.ok("write_range", json!({"range": "A1", "values": [[long('\u{1}', 10_000), long('\u{2}', 10_000), long('\u{3}', 10_000)], [long('\u{4}', 32_767), "e", "f"], ["g", "h", "i"]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [[long('\u{1}', 10_000), long('\u{2}', 10_000), long('\u{3}', 10_000)], [long('\u{4}', 32_767), "e", "f"], ["g", "h", "i"]]}}));
     let first = m.ok("read_range", json!({"range": "A1:C3"}));
     assert_eq!(first["range"], "A1:B1", "{}", first.to_string().chars().take(300).collect::<String>());
     assert_eq!(first["next_range"], "Sheet1!C1");
@@ -572,7 +572,7 @@ fn a_save_after_an_eviction_saves_the_workbook_it_names() {
 fn export_range_writes_a_whole_range_as_csv() {
     let dir = folder("export-range");
     let mut m = start(&dir, &[]);
-    m.ok("write_range", json!({"range": "A1", "values": [["a", 1], ["b", 2], ["c", 3]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["a", 1], ["b", 2], ["c", 3]]}}));
     let out = dir.join("range.csv");
     let r = m.ok("save", json!({"path": out.to_str().unwrap(), "range": "A1:B3"}));
     assert_eq!(r["rows"], 3, "{r}");
@@ -645,7 +645,7 @@ fn every_dirty_workbook_is_recovered() {
 fn sigterm_autosaves_and_the_next_start_names_it() {
     let dir = folder("sigterm");
     let mut m = start(&dir, &[]);
-    m.ok("write_range", json!({"range": "A1", "values": [["unsaved", 7]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["unsaved", 7]]}}));
     let st = m.terminate();
     assert!(!st.success() || st.code() == Some(143), "{st:?}");
     let rec: Vec<String> = files_in(&dir).into_iter().filter(|f| f.contains(".recovered-")).collect();
@@ -792,7 +792,7 @@ fn annotations() {
         assert_eq!(get(r)["readOnlyHint"], true, "{r}");
         assert_eq!(get(r)["destructiveHint"], false, "{r}");
     }
-    for w in ["save", "write_range", "execute", "batch"] {
+    for w in ["save", "execute", "batch"] {
         assert_eq!(get(w)["readOnlyHint"], false, "{w}");
         assert_eq!(get(w)["destructiveHint"], true, "{w}");
     }
@@ -829,7 +829,7 @@ fn annotations() {
         }
     }
     // Document tools name the workbook they act on.
-    for n in ["read_range", "write_range", "save", "close", "execute", "batch", "render", "inspect"] {
+    for n in ["read_range", "save", "close", "execute", "batch", "render", "inspect"] {
         let t = tools.iter().find(|t| t["name"] == n).unwrap();
         assert!(t["inputSchema"]["properties"]["document"].is_object(), "{n} takes document");
     }
@@ -840,28 +840,32 @@ fn annotations() {
     m.ok("execute", json!({"command": "formulas.evaluate", "params": {"formula": "1+1"}}));
 }
 
-// 5. Forgiving inputs.
+// 5. Names as the tools list them (item 64, rule A): another spelling of a tool, a command or an argument, a synonym or an unknown
+// argument is refused with the closest names, and nothing is done; a value of the wrong type or shape is refused in words.
 #[test]
-fn forgiving_inputs() {
-    let dir = folder("forgiving");
+fn names_and_arguments_are_taken_as_listed() {
+    let dir = folder("exact-names");
     let mut m = start(&dir, &[]);
-    // names in other spellings are read and said; a value of the wrong type or shape is refused in words (WHIQ item 26: a flat
-    // list was one row, "false" was false)
-    let e = m.err("write_range", json!({"range": "a1", "values": [1, 2, 3]}));
+    // (WHIQ item 26: a flat list was one row, "false" was false)
+    let e = m.err("execute", json!({"command": "range.setValues", "params": {"range": "a1", "values": [1, 2, 3]}}));
     assert!(e["reason"].as_str().unwrap().contains("is not a list of cells"), "{e}");
-    let v = m.ok("WriteRange", json!({"Range": "a1", "data": [[1, 2, 3]], "colour": "red"}));
-    let w: Vec<String> = v["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect();
-    assert!(w.iter().any(|w| w.contains("WriteRange")), "{w:?}");
-    assert!(w.iter().any(|w| w.contains("colour")), "{w:?}");
-    let e = m.err("read-range", json!({"range": "A1:C1", "formulas": "false"}));
+    let e = m.err("WriteRange", json!({"range": "a1", "values": [[1, 2, 3]]}));
+    assert_eq!(e["code"], "not_found", "{e}");
+    let e = m.err("execute", json!({"command": "range.setValues", "params": {"range": "a1", "values": [[1, 2, 3]]}, "colour": "red"}));
+    assert!(e["reason"].as_str().unwrap().contains("`colour` is not an argument"), "{e}");
+    let e = m.err("read_range", json!({"Range": "A1"}));
+    assert!(e["next_step"].as_str().unwrap().contains("range"), "the closest name: {e}");
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "a1", "values": [[1, 2, 3]]}}));
+    let e = m.err("read_range", json!({"range": "A1:C1", "formulas": "false"}));
     assert!(e["reason"].as_str().unwrap().contains("send it without quotes"), "{e}");
-    assert_eq!(m.ok("read-range", json!({"range": "A1:C1", "formulas": false}))["values"], json!([[1.0, 2.0, 3.0]]));
+    assert_eq!(m.ok("read_range", json!({"range": "A1:C1", "formulas": false}))["values"], json!([[1.0, 2.0, 3.0]]));
     m.ok("execute", json!({"command": "sheet.rename", "params": {"name": "Data"}}));
-    // Sheet names and command ids in any case.
+    // Sheet names in any case, as Excel reads them; a command by its id (another spelling refused with the closest ids).
     assert_eq!(m.ok("read_range", json!({"range": "data!A1"}))["values"], json!([[1.0]]));
     assert_eq!(m.ok("read_range", json!({"range": "A1", "sheet": "DATA"}))["values"], json!([[1.0]]));
-    let v = m.ok("execute", json!({"command": "HOME.BOLD", "params": {"range": "A1"}}));
-    assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("home.bold")), "{v}");
+    let e = m.err("execute", json!({"command": "HOME.BOLD", "params": {"range": "A1"}}));
+    assert!(e["closest"].to_string().contains("home.bold"), "{e}");
+    m.ok("execute", json!({"command": "home.bold", "params": {"range": "A1"}}));
     assert_eq!(m.ok("execute", json!({"command": "cell.get", "params": {"cell": "A1"}}))["style"]["font"]["bold"], true);
     // a command's parameters are its own: one it does not read is refused, with the way to its list (item 26, B54)
     let e = m.err("execute", json!({"command": "cell.get", "params": {"address": "A1"}}));
@@ -920,7 +924,7 @@ fn cancel_stops_calls_and_jobs_and_keeps_the_document() {
     // A big edit run as a job, cancelled part-way: nothing of it stays.
     m.ok("execute", json!({"command": "cell.set", "params": {"cell": "D1", "input": "keep me"}}));
     let rows: Vec<Value> = (1..=150_000).map(|i| json!([i, format!("=A{i}*2"), format!("=SUM($A$1:A{i})")])).collect();
-    let h = m.ok("write_range", json!({"range": "A1", "values": rows, "async": true}));
+    let h = m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": rows}, "async": true}));
     let job = h["job_id"].as_str().unwrap().to_string();
     let c = m.ok("cancel", json!({"job_id": job}));
     assert_eq!(c["status"], "cancelling");
@@ -931,7 +935,7 @@ fn cancel_stops_calls_and_jobs_and_keeps_the_document() {
     assert_eq!(m.ok("read_range", json!({"range": "D1"}))["values"], json!([["keep me"]]));
     let a = m.ok("read_range", json!({"range": "A1:C2"}));
     assert!(a["values"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap()).all(|v| v.is_null() || v == ""), "{a}");
-    m.ok("write_range", json!({"range": "A1", "values": [[2, "=A1*3"]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [[2, "=A1*3"]]}}));
     assert_eq!(m.ok("read_range", json!({"range": "B1"}))["values"], json!([[6.0]]));
     assert_eq!(m.ok("execute", json!({"command": "formulas.recalculate", "params": {}}))["errorCount"], 0);
 
@@ -1085,13 +1089,13 @@ fn item26_review_findings_answer_as_they_should() {
     // 1. whole rows are read within the used range, and the part is labelled by the cells it holds
     // (cells of 60,000 characters as written in the answer: 10,000 control characters, each "\u0001" — a cell holds at most 32,767)
     let long = |ch: char| ch.to_string().repeat(10_000);
-    m.ok("write_range", json!({"range": "C6", "values": [[long('\u{1}'), long('\u{2}'), long('\u{3}')], [long('\u{4}'), long('\u{5}'), long('\u{6}')]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "C6", "values": [[long('\u{1}'), long('\u{2}'), long('\u{3}')], [long('\u{4}'), long('\u{5}'), long('\u{6}')]]}}));
     let r = m.ok("read_range", json!({"range": "5:7", "max_cells": 50_000}));
     assert_eq!(r["range"], "C6:D6", "{}", r.to_string().chars().take(300).collect::<String>());
     assert_eq!(r["values"][0][0].as_str().map(|s| &s[..1]), Some("\u{1}"));
     assert_eq!((r["next_range"].as_str(), r["then_range"].as_str()), (Some("Sheet1!E6"), Some("Sheet1!C7:E7")));
     // 2. read_range takes no continue_from: it is not read, and no rows are dropped
-    m.ok("write_range", json!({"range": "H1", "values": (1..=10).map(|i| json!([i])).collect::<Vec<_>>()}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "H1", "values": (1..=10).map(|i| json!([i])).collect::<Vec<_>>()}}));
     let r = m.call("read_range", json!({"range": "H1:H10", "continue_from": 3}));
     let v = &r["structuredContent"];
     assert!(r["isError"] == true || v["values"].as_array().map(Vec::len) == Some(10), "{v}");

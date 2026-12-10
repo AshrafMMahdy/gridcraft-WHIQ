@@ -124,7 +124,7 @@ fn malformed_input_never_panics() {
     assert_eq!(r["result"]["structuredContent"]["error"]["code"], "not_found", "{r}");
     assert_eq!(err_code(&rpc(&mut s, 4, "tools/call", json!({"name": "execute", "arguments": "x"}))), -32602);
     // WHIQ: argument problems are tool results the model sees, with a code and a next step;
-    // unknown arguments are warnings on a successful call.
+    // an unknown argument is refused with the arguments the tool takes (item 64, rule A).
     let invalid = |s: &mut Server, args: Value, name: &str| {
         let r = call(s, name, args);
         assert_eq!(r["isError"], true, "{r}");
@@ -138,13 +138,20 @@ fn malformed_input_never_panics() {
     assert_eq!(invalid(&mut s, json!({"command": "insert.chart", "params": {"range": "A1:A9,D2:D5", "type": "line"}}), "execute"), "invalid_argument");
     call(&mut s, "new", json!({}));
     call(&mut s, "execute", json!({"command": "sheet.rename", "params": {"sheet": 0, "name": "S"}}));
-    call(&mut s, "write_range", json!({"range": "S!A1", "values": [["k", "a", "b"], ["x", 1, 2], ["y", 3, 4]]}));
+    call(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "S!A1", "values": [["k", "a", "b"], ["x", 1, 2], ["y", 3, 4]]}}));
     let r = call(&mut s, "execute", json!({"command": "insert.chart", "params": {"range": "S!A1:A3,S!C1:C3", "type": "line"}}));
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(invalid(&mut s, json!({"cell": "A1"}), "execute"), "invalid_argument");
     let r = call(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "A1"}, "bogus": 1}));
-    assert_eq!(r["isError"], false, "{r}");
-    assert!(r["structuredContent"]["warnings"][0].as_str().unwrap().contains("bogus"), "{r}");
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(r["structuredContent"]["error"]["reason"].as_str().unwrap().contains("`bogus` is not an argument"), "{r}");
+    assert!(r["structuredContent"]["error"]["next_step"].as_str().unwrap().contains("command"), "{r}");
+    let r = call(&mut s, "readRange", json!({"range": "A1"}));
+    assert_eq!(r["structuredContent"]["error"]["code"], "not_found", "another spelling of a tool: {r}");
+    assert!(r["structuredContent"]["error"]["closest"].to_string().contains("read_range"), "{r}");
+    let r = call(&mut s, "execute", json!({"command": "CELL.GET", "params": {"cell": "A1"}}));
+    assert_eq!(r["structuredContent"]["error"]["code"], "not_found", "another spelling of a command: {r}");
+    assert!(r["structuredContent"]["error"]["closest"].to_string().contains("cell.get"), "{r}");
     assert_eq!(err_code(&rpc(&mut s, 9, "resources/read", json!({}))), -32602);
     assert_eq!(err_code(&rpc(&mut s, 10, "resources/read", json!({"uri": "gridcraft://nope"}))), -32002);
     // Responses and unknown notifications are ignored.
@@ -231,7 +238,7 @@ fn basic_tools() {
 #[test]
 fn sort_and_filter() {
     let mut s = server();
-    ok(&mut s, "write_range", json!({"range": "A1", "values": [["Name", "Score"], ["b", 2], ["c", 3], ["a", 1]]}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["Name", "Score"], ["b", 2], ["c", 3], ["a", 1]]}}));
     ok(&mut s, "execute", json!({"command": "data.sort", "params": {"range": "A1:B4", "keys": [{"column": "B", "order": "desc"}], "header": true}}));
     let v = ok(&mut s, "read_range", json!({"range": "A2:A4"}));
     assert_eq!(v["values"], json!([["c"], ["b"], ["a"]]));
@@ -246,7 +253,7 @@ fn sort_and_filter() {
 #[test]
 fn save_and_open_roundtrip() {
     let mut s = server();
-    ok(&mut s, "write_range", json!({"range": "B2", "values": [[1, 2], [3, "=SUM(B2:C2)+B3"]]}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "B2", "values": [[1, 2], [3, "=SUM(B2:C2)+B3"]]}}));
     let path = tmp("roundtrip.xlsx");
     let p = path.to_string_lossy().to_string();
     ok(&mut s, "save", json!({"path": p}));
@@ -269,14 +276,14 @@ fn agent_builds_a_budget() {
 
     ok(
         &mut s,
-        "write_range",
-        json!({"range": "A1", "values": [
+        "execute",
+        json!({"command": "range.setValues", "params": {"range": "A1", "values": [
             ["Category", "January", "February", "March"],
             ["Rent", 1200, 1200, 1250],
             ["Groceries", 410.5, 389.25, 402],
             ["Utilities", 150, 162, 140],
             ["Transport", 90, 85, 110],
-        ]}),
+        ]}}),
     );
     ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "A6", "input": "Total"}}));
     for col in ["B", "C", "D"] {
@@ -285,8 +292,8 @@ fn agent_builds_a_budget() {
     ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "E1", "input": "Quarter"}}));
     ok(
         &mut s,
-        "write_range",
-        json!({"range": "E2", "values": [["=SUM(B2:D2)"], ["=SUM(B3:D3)"], ["=SUM(B4:D4)"], ["=SUM(B5:D5)"], ["=SUM(B6:D6)"]]}),
+        "execute",
+        json!({"command": "range.setValues", "params": {"range": "E2", "values": [["=SUM(B2:D2)"], ["=SUM(B3:D3)"], ["=SUM(B4:D4)"], ["=SUM(B5:D5)"], ["=SUM(B6:D6)"]]}}),
     );
 
     let fmt = ok(
@@ -501,8 +508,8 @@ fn other_sheet_prefix_is_error() {
         cmd_fails(&mut s, cmd, params);
     }
     // data.sort selects a range on another sheet first, as Excel does, and sorts that sheet.
-    ok(&mut s, "write_range", json!({"range": "Other!A1", "values": [[3], [1], [2]]}));
-    ok(&mut s, "write_range", json!({"range": "Sheet1!A1", "values": [[9], [8], [7]]}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Other!A1", "values": [[3], [1], [2]]}}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Sheet1!A1", "values": [[9], [8], [7]]}}));
     ok(&mut s, "execute", json!({"command": "data.sort", "params": {"range": "Other!A1:A3", "keys": ["A"], "header": false}}));
     assert_eq!(ok(&mut s, "read_range", json!({"range": "Other!A1:A3"}))["values"], json!([[1.0], [2.0], [3.0]]));
     assert_eq!(ok(&mut s, "read_range", json!({"range": "Sheet1!A1:A3"}))["values"], json!([[9.0], [8.0], [7.0]]));
@@ -583,7 +590,7 @@ fn invalid_borders_are_invalid_params() {
 #[test]
 fn invalid_sort_keys_are_invalid_params() {
     let mut s = server();
-    ok(&mut s, "write_range", json!({"range": "A1", "values": [["b"], ["c"], ["a"]]}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["b"], ["c"], ["a"]]}}));
     for (id, keys) in [(1, json!([123])), (2, json!([{"order": "desc"}])), (3, json!([{"column": "A", "order": "sideways"}]))] {
         let v = rpc(
             &mut s,
@@ -693,10 +700,10 @@ fn annotations_say_what_each_tool_does() {
     for read in ["read_range", "inspect", "list_commands", "export_markdown", "server_status", "job_status"] {
         assert!(hint(read, "readOnlyHint"), "{read}");
     }
-    for writes in ["write_range", "save", "execute", "batch", "open", "new", "render", "screenshot"] {
+    for writes in ["save", "execute", "batch", "open", "new", "render", "screenshot"] {
         assert!(!hint(writes, "readOnlyHint"), "{writes} is not read-only");
     }
-    for destructive in ["save", "write_range", "execute", "batch"] {
+    for destructive in ["save", "execute", "batch"] {
         assert!(hint(destructive, "destructiveHint"), "{destructive}");
     }
 }
@@ -735,7 +742,7 @@ fn structured(s: &mut Server, name: &str, args: Value) -> Value {
 fn render_preview_draws_a_window_and_says_how_to_page() {
     let mut s = server();
     let rows: Vec<Value> = (1..=5000).map(|i| json!([format!("item {i}"), i, format!("=B{i}*2")])).collect();
-    structured(&mut s, "write_range", json!({"range": "A1", "values": rows}));
+    structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": rows}}));
     let r = call(&mut s, "render_preview", json!({}));
     assert_eq!(r["isError"], false, "{r}");
     let v = &r["structuredContent"];
@@ -765,7 +772,7 @@ fn render_preview_and_export_markdown_read_a_file_and_leave_the_active_workbook(
     let path = tmp("preview-source.xlsx");
     let _ = std::fs::remove_file(&path);
     let source = structured(&mut s, "new", json!({}))["document"].clone();
-    structured(&mut s, "write_range", json!({"range": "A1", "values": [["Region", "Units"], ["North", 1200.5], ["South", 800]]}));
+    structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["Region", "Units"], ["North", 1200.5], ["South", 800]]}}));
     structured(&mut s, "execute", json!({"command": "format.range", "params": {"range": "B2:B3", "numberFormat": "#,##0.00"}}));
     structured(&mut s, "save", json!({"path": path.to_str().unwrap(), "overwrite": true}));
     let mine = structured(&mut s, "new", json!({}))["document"].clone();
@@ -802,7 +809,7 @@ fn render_preview_and_export_markdown_read_a_file_and_leave_the_active_workbook(
 fn one_call_writes_a_hundred_thousand_cells() {
     let mut s = server();
     let rows: Vec<Value> = (0..1000).map(|r| Value::Array((0..100).map(|c| json!(r * 100 + c)).collect())).collect();
-    let v = structured(&mut s, "write_range", json!({"range": "A1", "values": rows.clone()}));
+    let v = structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": rows.clone()}}));
     assert_eq!(v["cells"], 100_000);
     assert_eq!(structured(&mut s, "execute", json!({"command": "cell.get", "params": {"cell": "CV1000"}}))["value"], 99_999.0);
     // The same block as one operation of a batch.
@@ -1024,11 +1031,11 @@ fn coverage_fixture(name: &str) -> std::path::PathBuf {
     }
     structured(
         &mut s,
-        "write_range",
-        json!({"range": "Sales!A1", "values": [["Region", "Units", "Price", "Total"], ["North", 10, 2.5, "=B2*C2"], ["South", 20, 3, "=B3*C3"], ["East", 30, 1.5, "=B4*C4"], ["West", 40, 2, "=B5*C5"]]}),
+        "execute",
+        json!({"command": "range.setValues", "params": {"range": "Sales!A1", "values": [["Region", "Units", "Price", "Total"], ["North", 10, 2.5, "=B2*C2"], ["South", 20, 3, "=B3*C3"], ["East", 30, 1.5, "=B4*C4"], ["West", 40, 2, "=B5*C5"]]}}),
     );
-    structured(&mut s, "write_range", json!({"range": "Notes!A1", "values": [["Title spanning", null, null], ["North has the lowest units"]]}));
-    structured(&mut s, "write_range", json!({"range": "Secret!A1", "values": [["hidden value", 42]]}));
+    structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Notes!A1", "values": [["Title spanning", null, null], ["North has the lowest units"]]}}));
+    structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Secret!A1", "values": [["hidden value", 42]]}}));
     for c in [
         json!({"command": "sheet.activate", "params": {"sheet": "Sales"}}),
         json!({"command": "home.columnWidth", "params": {"cols": "A:A", "chars": 16}}),
@@ -1132,7 +1139,7 @@ fn coverage_read_values_formulas_formats_comments_charts_tables_names_merges_hid
 fn coverage_create_sheets_rows_columns_cells_tables_charts_validations_conditional_formats_comments_names() {
     let (mut s, path) = open_fixture("cov-create.xlsx");
     structured(&mut s, "execute", json!({"command": "home.insertSheet", "params": {"name": "Plan"}}));
-    structured(&mut s, "write_range", json!({"range": "Plan!A1", "values": [["Task", "Days"], ["Dig", 3], ["Pour", 2], ["Cure", 7]]}));
+    structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Plan!A1", "values": [["Task", "Days"], ["Dig", 3], ["Pour", 2], ["Cure", 7]]}}));
     structured(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Plan!B5", "input": "=SUM(B2:B4)"}}));
     structured(&mut s, "execute", json!({"command": "home.insertRows", "params": {"rows": "2", "sheet": "Plan"}}));
     structured(&mut s, "execute", json!({"command": "home.insertColumns", "params": {"cols": "A", "sheet": "Plan"}}));
@@ -1205,7 +1212,7 @@ fn coverage_edit_everything_in_one_batch() {
 fn coverage_delete_cells_rows_columns_sheets_charts_tables_comments_names() {
     let (mut s, path) = open_fixture("cov-delete.xlsx");
     let table = sheet_info(&mut s, "Sales")["tables"][0]["name"].as_str().unwrap().to_string();
-    structured(&mut s, "write_range", json!({"range": "Sales!C2", "values": [[null]]}));
+    structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Sales!C2", "values": [[null]]}}));
     structured(&mut s, "execute", json!({"command": "edit.clearContents", "params": {"range": "Sales!C3"}}));
     structured(&mut s, "execute", json!({"command": "home.deleteRows", "params": {"rows": "5", "sheet": "Sales"}}));
     structured(&mut s, "execute", json!({"command": "home.deleteColumns", "params": {"cols": "E", "sheet": "Sales"}}));
@@ -1312,7 +1319,7 @@ fn answers_say_which_documents_a_call_touched() {
 fn a_command_that_reads_answers_as_the_read_tool_did() {
     let mut s = server();
     let rows: Vec<Value> = (1..=40).map(|i| json!([format!("item {i}")])).collect();
-    structured(&mut s, "write_range", json!({"range": "A1", "values": rows}));
+    structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": rows}}));
     let ops: Vec<Value> =
         (1..=40).map(|i| json!({"command": "review.newNote", "params": {"cell": format!("A{i}"), "text": format!("note {i}")}})).collect();
     structured(&mut s, "batch", json!({"commands": ops}));
@@ -1333,7 +1340,7 @@ fn the_calls_that_only_read_are_declared_and_change_nothing() {
     assert_eq!(def("batch")["_meta"]["whiq/reads_when"], json!({"commands[].command": crate::agent::READ_COMMANDS}));
     assert!(def("execute")["_meta"]["whiq/files"].is_object(), "the files map stays beside it");
     assert!(def("save")["_meta"].get("whiq/reads_when").is_none());
-    structured(&mut s, "write_range", json!({"range": "A1", "values": [["x", 2], ["y", 3]]}));
+    structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["x", 2], ["y", 3]]}}));
     structured(&mut s, "execute", json!({"command": "review.newNote", "params": {"cell": "A1", "text": "n"}}));
     structured(&mut s, "save", json!({"path": tmp("reads.xlsx").to_str().unwrap()}));
     for (cmd, params) in [
@@ -1366,8 +1373,8 @@ fn a_failed_batch_touched_nothing() {
 fn item63_review_charts_spans_and_tables() {
     let mut s = server();
     ok(&mut s, "execute", json!({"command": "home.insertSheet", "params": {"name": "Data"}}));
-    ok(&mut s, "write_range", json!({"range": "Data!A1", "values": [["Year", "Val"], ["2024", 5], ["2025", 9]]}));
-    ok(&mut s, "write_range", json!({"range": "Sheet1!B2", "values": [[100], [200]]}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Data!A1", "values": [["Year", "Val"], ["2024", 5], ["2025", 9]]}}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Sheet1!B2", "values": [[100], [200]]}}));
     ok(&mut s, "execute", json!({"command": "sheet.activate", "params": {"sheet": "Sheet1"}}));
     // the chart goes on Sheet1, its data read from Data (it was read from Sheet1's B2:B3)
     ok(&mut s, "execute", json!({"command": "insert.chart", "params": {"sheet": "Sheet1", "range": "Data!B2:B3", "at": "E2"}}));
@@ -1394,7 +1401,7 @@ fn item63_review_charts_spans_and_tables() {
     let e = cmd_fails(&mut s, "view.freezePanes", json!({"cell": "Data!B2"}));
     assert!(e.contains("sheet.activate"), "{e}");
     // a table formula: the file carries the table's name
-    ok(&mut s, "write_range", json!({"range": "Sheet1!H1", "values": [["qty", "rate", "amount"], [2, 3, "=[@qty]*[@rate]"]]}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Sheet1!H1", "values": [["qty", "rate", "amount"], [2, 3, "=[@qty]*[@rate]"]]}}));
     ok(&mut s, "execute", json!({"command": "insert.table", "params": {"range": "H1:J2", "header": true, "name": "tbl_boq"}}));
     ok(&mut s, "save", json!({"path": path.to_string_lossy()}));
     let bytes = std::fs::read(&path).unwrap();

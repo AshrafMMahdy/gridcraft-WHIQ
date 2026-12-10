@@ -103,7 +103,7 @@ fn scatter_charts_are_solid_lines_per_series() {
     let dir = folder("scatter-lines");
     let mut m = start(&dir, "LOB");
     m.ok("new", json!({}));
-    m.ok("write_range", json!({"range": "A1", "values": [["Day", "Excavation", "Day", "Concrete"], [0, 1, 5, 1], [10, 20, 15, 20]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["Day", "Excavation", "Day", "Concrete"], [0, 1, 5, 1], [10, 20, 15, 20]]}}));
     // one production line per trade, without markers; the second series added as Select Data does
     m.ok("execute", json!({"command": "insert.chart", "params": {"range": "A1:B3", "type": "scatter", "title": "Line of balance", "markers": false, "at": "H40"}}));
     m.ok("execute", json!({"command": "chart.setSeries", "params": {"series": 1, "categories": "A2:A3", "values": "B2:B3", "name": "Excavation", "color": "#2563EB"}}));
@@ -137,7 +137,7 @@ fn scatter_charts_are_solid_lines_per_series() {
 fn recalculate_reports_formulas_and_errors() {
     let dir = folder("recalc");
     let mut m = start(&dir, "Calc");
-    m.ok("write_range", json!({"range": "A1", "values": [[2, 3, "=A1*B1", "=A1/0", "=NOPE(1)"]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [[2, 3, "=A1*B1", "=A1/0", "=NOPE(1)"]]}}));
     let v = m.ok("execute", json!({"command": "formulas.recalculate", "params": {}}));
     assert_eq!(v["formulas"], 3, "{v}");
     assert_eq!(v["errorCount"], 2);
@@ -241,7 +241,7 @@ fn in_place_edits_keep_charts_pivots_slicers_and_unmodelled_parts() {
     let mut m = start(&dir, "Editor");
     m.ok("open", json!({"path": "customer.xlsx"}));
     m.ok("execute", json!({"command": "cell.set", "params": {"cell": "Data!C2", "input": "11"}}));
-    m.ok("write_range", json!({"range": "Data!E1", "values": [["Note"], ["checked"]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "Data!E1", "values": [["Note"], ["checked"]]}}));
     m.ok("execute", json!({"command": "home.insertRows", "params": {"rows": "7", "sheet": "Data"}}));
     m.ok("execute", json!({"command": "home.insertColumns", "params": {"cols": "H", "sheet": "Data"}}));
     m.ok("execute", json!({"command": "home.deleteRows", "params": {"rows": "30", "sheet": "Data"}}));
@@ -251,7 +251,7 @@ fn in_place_edits_keep_charts_pivots_slicers_and_unmodelled_parts() {
     m.ok("execute", json!({"command": "data.validation", "params": {"range": "Data!B2:B5", "type": "list", "formula1": "Bolts,Nuts"}}));
     m.ok("execute", json!({"command": "home.insertSheet", "params": {"name": "Summary"}}));
     m.ok("execute", json!({"command": "sheet.rename", "params": {"sheet": "Summary", "name": "Résumé ملخص"}}));
-    m.ok("write_range", json!({"range": "'Résumé ملخص'!A1", "values": [["Total", "=SUM(Data!C2:C5)"]]}));
+    m.ok("execute", json!({"command": "range.setValues", "params": {"range": "'Résumé ملخص'!A1", "values": [["Total", "=SUM(Data!C2:C5)"]]}}));
     let v = m.ok("save", json!({}));
     assert!(v["previous_files_renamed"][0]["previous"].as_str().unwrap().ends_with("OLD_customer.xlsx"), "the original is kept: {v}");
 

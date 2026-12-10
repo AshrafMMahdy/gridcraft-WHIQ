@@ -1,6 +1,7 @@
 //! WHIQ item 29.8 (owner, 2026-11-30): the tools an agent is given, in the vocabulary GridCraft, WordCraft and DeckCraft share
 //! (`new`, `open`, `save`, `close`, `inspect`, `render`, `execute`, with `list_commands`, `batch`, `export_markdown`,
-//! `server_status`, `job_status`, `cancel`), plus the workbook's own basics (`read_range`, `write_range`).
+//! `server_status`, `job_status`, `cancel`), plus the workbook's own reading basic (`read_range`; item 64: `write_range` was the
+//! command range.setValues under a second name, and went).
 //! Everything else is one of the engine's commands, run with `execute` or in a `batch`. A tool that was a command under a second
 //! name is gone as a tool; where it did more than its command (a check, a default, an answer that says what was done), that rule
 //! now runs when the command is called (`route`), so nothing it did is lost. The old tools stay inside as the implementations the
@@ -23,7 +24,6 @@ pub const AGENT_TOOLS: &[&str] = &[
     "close",
     "inspect",
     "read_range",
-    "write_range",
     "export_markdown",
     "render",
     "server_status",
@@ -593,10 +593,11 @@ pub const INSTRUCTIONS: &str = "GridCraft is a spreadsheet app (an Excel clone).
 \"Sheet2!A1:B3\"). The tools: new / open make or open a workbook and answer with its `document` handle — pass it \
 as `document` to act on that workbook while others are open (default: the active one); save writes it (its own formats save it, any \
 other — PDF, CSV, HTML — writes a copy); close frees one. read_range reads values (formulas: true the formulas, formatted: true \
-the displayed text), write_range writes a block (strings starting with = are formulas), export_markdown reads any size as text, \
+the displayed text), export_markdown reads any size as text, \
 inspect summarizes the workbook, render draws a range or sheet as a picture. Every other action is a command, run with execute \
 or many in one call with batch (one undo step, undone as a whole when one fails unless keepGoing): list_commands {search: \
-\"conditionalFormat\"} gives a command's full params (search: the whole list is long). The common ones: cell.set {cell, input} · cell.get {cell} · format.range {range, bold, fillColor, numberFormat, \
+\"conditionalFormat\"} gives a command's full params (search: the whole list is long). The common ones: range.setValues {range: \"A1\", values: [[\"Item\", \"Cost\"], [\"Rent\", 1200]]} writes a block from its top-left cell \
+(strings starting with = are formulas, others read as typed: \"12%\", \"1/2/2024\") · cell.set {cell, input} · cell.get {cell} · format.range {range, bold, fillColor, numberFormat, \
 borders…} · home.insertRows / home.deleteRows {rows: \"Sheet!5:7\"} · home.insertColumns / home.deleteColumns {cols} · \
 home.insertSheet {name, before?} · sheet.rename {sheet, name} · home.deleteSheet {sheet} · insert.chart {range, type, title, at: \
 \"H2\", xTitle?, yTitle?} · chart.set {chart, type?, title?, legend?} · chart.setSeries {chart, series: n, values?, categories?} · \

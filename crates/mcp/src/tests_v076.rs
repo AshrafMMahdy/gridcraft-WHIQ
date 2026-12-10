@@ -46,7 +46,7 @@ fn book(s: &mut Server, sheets: &[(&str, Value)]) {
             json!({"command": "home.insertSheet", "params": {"name": name, "before": i}})
         };
         ok(s, "execute", cmd);
-        ok(s, "write_range", json!({"range": format!("'{name}'!A1"), "values": rows}));
+        ok(s, "execute", json!({"command": "range.setValues", "params": {"range": format!("'{name}'!A1"), "values": rows}}));
     }
     ok(s, "execute", json!({"command": "sheet.activate", "params": {"sheet": 0}}));
 }
@@ -241,7 +241,7 @@ fn protection_refusals_say_protected_and_what_can_still_be_edited() {
     assert_eq!(e["code"], "protected", "{e}");
     let next = e["next_step"].as_str().unwrap();
     assert!(next.contains("Locked") && next.contains("B2:B4") && next.contains("ask the owner to unprotect"), "{next}");
-    let e = err(&mut s, "write_range", json!({"range": "Locked!A3", "values": [["y"]]}));
+    let e = err(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "Locked!A3", "values": [["y"]]}}));
     assert_eq!(e["code"], "protected", "{e}");
     // An unlocked cell is written.
     ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "Locked!B3", "input": 7}}));
@@ -326,9 +326,9 @@ fn formula_writes_say_what_happened() {
     ok(&mut s, "new", json!({}));
     let v = ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C1", "input": "=VLOKUP(A1,A1:B3,2,FALSE)"}}));
     assert!(text(&v["warnings"]).contains("VLOOKUP"), "{v}");
-    let v = ok(&mut s, "write_range", json!({"range": "A5", "values": [["=SUM(1,2", "=SUMM(1)"]]}));
+    let v = ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A5", "values": [["=SUM(1,2", "=SUMM(1)"]]}}));
     assert!(text(&v).contains("=SUM(1,2)") && text(&v["warnings"]).contains("SUM"), "{v}");
-    let e = err(&mut s, "write_range", json!({"range": "A7", "values": [[1, 2], [3, "=1+*2"]]}));
+    let e = err(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A7", "values": [[1, 2], [3, "=1+*2"]]}}));
     assert_eq!(e["code"], "invalid_argument");
     assert!(e["reason"].as_str().unwrap().contains("B8"), "{e}");
     // Every syntax refusal is invalid_argument, and evaluate_formula agrees with set_cell.
@@ -353,7 +353,7 @@ fn an_unknown_function_is_saved_as_excel_saves_a_user_defined_one() {
     // saves them (Excel shows a legacy file's `=MYUDF(A1:A3)` as `=@MYUDF(A1:A3)`).
     let mut s = server();
     ok(&mut s, "new", json!({}));
-    ok(&mut s, "write_range", json!({"range": "A1", "values": [[1, 2], [3, 4]]}));
+    ok(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [[1, 2], [3, 4]]}}));
     ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C1", "input": "=VLOKUP(A1,A1:B2,2,FALSE)"}}));
     ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C2", "input": "=SQRT(A1:A2)"}}));
     ok(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C3", "input": "=@VLOKUP(A1,A1:B2,2,FALSE)"}}));
@@ -376,7 +376,7 @@ fn an_unknown_function_is_saved_as_excel_saves_a_user_defined_one() {
 
 fn combo_book(s: &mut Server) {
     ok(s, "new", json!({}));
-    ok(s, "write_range", json!({"range": "A1", "values": [["Month", "Sales", "Margin"], ["Jan", 100, 0.2], ["Feb", 150, 0.25], ["Mar", 120, 0.3]]}));
+    ok(s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["Month", "Sales", "Margin"], ["Jan", 100, 0.2], ["Feb", 150, 0.25], ["Mar", 120, 0.3]]}}));
 }
 
 #[test]

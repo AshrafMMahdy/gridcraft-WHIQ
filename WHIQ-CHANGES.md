@@ -1248,3 +1248,17 @@ listed with the desktop app only, as before.
   100,001 rows of a span without a word. **home.defaultWidth** refuses a width outside Excel's range (it was clamped).
 - Tests: `item63_review_charts_spans_and_tables` (mcp), `structured_references_in_a_table_are_saved_with_its_name` (xlsx); the
   upstream `this_row_references_are_written_in_long_form` now expects the calculated column with the table's name.
+
+## Item 64 (2026-12-10): `write_range` removed; names as listed, others refused in words
+
+- **`write_range` removed as a tool** (finding B3, owner 2026-12-10): it was the command `range.setValues {range, values}` under a
+  second name (the route ran exactly that). The instructions name `range.setValues` among the common commands, with its example.
+- **Rule A (owner, 2026-11-28), names as listed**: a tool, a command or an argument by its exact name. Tool aliases (`status`,
+  `load`, `run`, `setValues`…), names in another case or spelling (`readRange`, `HOME.BOLD`), argument synonyms (`file` for
+  `path`, `data` for `values`…) and an unknown argument (it was dropped with a warning and the call went on) are refused with the
+  closest names (`not_found` for a tool or command, `invalid_argument` for an argument), and nothing is done. `continue_from` stays
+  the reading tools' continuation (item 26); `keep_going` is no longer read as `keepGoing`. Sheet names stay case-insensitive, as
+  Excel reads them.
+- Tests: `contract::tests::names_are_taken_exactly`, `arguments_are_taken_by_their_names_and_others_refused`; `tests.rs` (an
+  unknown argument, a tool and a command in another spelling refused); `mcp_contract` `names_and_arguments_are_taken_as_listed`;
+  every test that wrote with `write_range` writes with `range.setValues`; `smoke.sh` expects the unknown argument refused.

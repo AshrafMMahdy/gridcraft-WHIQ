@@ -224,21 +224,6 @@ fn base_definitions() -> Vec<Value> {
             ),
             READ,
         ),
-        tool(
-            "write_range",
-            "Write range",
-            "Write a 2-D array of values starting at the top-left cell of `range` (rows of cells). Numbers, booleans, null (clears) \
-             and strings are accepted; strings starting with = are formulas (\"=SUM(B2:B4)\"), other strings are parsed like typed \
-             input (\"12%\", \"1/2/2024\", \"$5\"). One undo step. Example: {\"range\":\"A1\",\"values\":[[\"Item\",\"Cost\"],[\"Rent\",1200]]}.",
-            obj(
-                json!({
-                    "range": string("Top-left cell or range, e.g. \"A1\" or \"Sheet2!B3\""),
-                    "values": {"type": "array", "description": "Rows of cell values", "items": {"type": "array", "items": {"type": ["string", "number", "boolean", "null"]}}},
-                }),
-                &["range", "values"],
-            ),
-            OVERWRITE,
-        ),
         // ----- files -----
         tool(
             "open_workbook",
@@ -623,7 +608,6 @@ pub(crate) fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Valu
         "list_commands" => b.call("engine.commands", pick(a, &["search"])),
         "inspect_workbook" => b.call("document.inspect", json!({})),
         "read_range" => b.call("sheet.read", pick(a, &["range", "sheet", "formulas", "formatted"])),
-        "write_range" => exec(b, "range.setValues", pick(a, &["range", "values"])),
         // WHIQ (item 26, fault B15): `header` left out is true, as the tool says (the engine guesses like Excel's dialog, and a first row
         // holding one number was guessed headerless: a Column1… row was inserted and the data pushed down)
         "open_workbook" => exec(b, "file.open", pick(a, &["path", "password"])),
