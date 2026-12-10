@@ -206,12 +206,13 @@ fn resources() {
 fn basic_tools() {
     let mut s = server();
     let cmds = ok(&mut s, "list_commands", json!({"search": "bold"}));
-    assert!(cmds.as_array().unwrap().iter().any(|c| c["id"] == "home.bold"));
+    assert!(cmds["items"].as_array().unwrap().iter().any(|c| c["id"] == "home.bold"));
     let all = ok(&mut s, "list_commands", json!({}));
-    assert!(all.as_array().unwrap().len() > 100);
+    // (item 64) one shape whether the list fits or is paged
+    assert!(all["items"].as_array().unwrap().len() > 100 && all["total"] == all["items"].as_array().unwrap().len() && all["offset"] == 0, "{all}");
     let f = ok(&mut s, "execute", json!({"command": "formulas.functions", "params": {"search": "vlookup"}}));
-    assert!(f.as_array().unwrap().iter().any(|x| x["name"] == "VLOOKUP"), "{f}");
-    assert!(f.is_array(), "the function list reads no workbook (no warning wraps it): {f}");
+    assert!(f["items"].as_array().unwrap().iter().any(|x| x["name"] == "VLOOKUP"), "{f}");
+    assert!(f.get("warnings").is_none(), "the function list reads no workbook (no warning wraps it): {f}");
     // the list pages as list_functions did
     let page = ok(&mut s, "execute", json!({"command": "formulas.functions", "params": {"limit": 5}}));
     assert_eq!(page["items"].as_array().unwrap().len(), 5, "{page}");

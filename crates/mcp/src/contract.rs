@@ -359,9 +359,8 @@ fn fit_items(items: &[Value], budget: usize) -> usize {
 /// `items[offset..offset+limit]` of an array result, with the continue marker when more remain.
 pub fn page(v: Value, offset: usize, limit: Option<usize>) -> Value {
     let Value::Array(items) = v else { return v };
-    if offset == 0 && limit.is_none_or(|l| l >= items.len()) {
-        return Value::Array(items);
-    }
+    // WHIQ (item 64, found by its before / after test): one shape whether the list fits or is paged ({items, total, offset}); a list
+    // that fitted came back as a bare array (wrapped as `result`), so an agent that paged once met two shapes for one tool
     let total = items.len();
     let take = limit.unwrap_or(usize::MAX);
     let part: Vec<Value> = items.into_iter().skip(offset).take(take).collect();

@@ -1262,3 +1262,6 @@ listed with the desktop app only, as before.
 - Tests: `contract::tests::names_are_taken_exactly`, `arguments_are_taken_by_their_names_and_others_refused`; `tests.rs` (an
   unknown argument, a tool and a command in another spelling refused); `mcp_contract` `names_and_arguments_are_taken_as_listed`;
   every test that wrote with `write_range` writes with `range.setValues`; `smoke.sh` expects the unknown argument refused.
+- **One shape for a list, found by item 64's before / after test.** `list_commands` and `formulas.functions` answered a bare array
+  when the whole list fitted (wrapped by MCP as `result`) and `{items, total, offset, …}` when paged: an agent that paged once met
+  two shapes for one tool and searched again. Now always `{items, total, offset}`, with `continue_from` when more follow.
