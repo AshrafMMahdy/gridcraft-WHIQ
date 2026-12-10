@@ -295,9 +295,11 @@ fn tool(name: &str, title: &str, desc: &str, schema: Value, hints: Hints) -> Val
 // AGREED LIMIT (owner, 2026-11-28): the preview's HTML and the Markdown read are not cut by the answer-size rule: they page by their own window (2,000,000 cells at most) and part size (1 KB to 64 MB) — why: item 26 rule 6, "Necessary limits - agreed" — necessary because a cut page cannot be drawn.
 const BIG_TEXT: &[(&str, &str)] = &[("render_preview", "html"), ("export_markdown", "markdown")];
 
-/// Tools that write files: they take `overwrite`.
+/// Tools that write files, by their inner names (save is save_workbook / export_pdf / export_range, render render_range / render_sheet,
+/// execute execute_command): they take `overwrite`. (Review of item 64: an export by execute or batch, file.exportCsv, took it only as
+/// a global argument, which every tool took and most ignored.)
 pub(crate) const WRITES_FILES: &[&str] =
-    &["save_workbook", "export_pdf", "render_range", "render_sheet", "screenshot", "export_range", "render_preview"];
+    &["save_workbook", "export_pdf", "render_range", "render_sheet", "screenshot", "export_range", "render_preview", "execute_command", "batch"];
 
 /// Tools that work without an open document (they stay available after an eviction).
 const NEEDS_NO_DOCUMENT: &[&str] = &[
@@ -917,7 +919,7 @@ pub fn with_globals(mut tools: Vec<Value>) -> Vec<Value> {
             props.insert("document".into(), string("The workbook's handle (default: the active one)"));
         }
         if WRITES_FILES.contains(&name.as_str()) {
-            props.insert("overwrite".into(), boolean("Replace an existing file (default: it is kept as OLD_<name>)"));
+            props.entry("overwrite").or_insert(boolean("Replace an existing file (default: it is kept as OLD_<name>)"));
         }
         if matches!(name.as_str(), "list_commands" | "list_functions") {
             props.insert("offset".into(), int("Skip this many items (continue_from of a trimmed result)"));

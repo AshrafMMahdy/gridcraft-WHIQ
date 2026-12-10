@@ -1265,3 +1265,6 @@ listed with the desktop app only, as before.
 - **One shape for a list, found by item 64's before / after test.** `list_commands` and `formulas.functions` answered a bare array
   when the whole list fitted (wrapped by MCP as `result`) and `{items, total, offset, …}` when paged: an agent that paged once met
   two shapes for one tool and searched again. Now always `{items, total, offset}`, with `continue_from` when more follow.
+- **Item 64's blind review.** `overwrite` is an argument of the tools that write a file (save, render, render_preview, and now execute
+  and batch, whose exports — file.exportCsv — took it only as a global argument), refused on any other (it was a common argument every
+  tool took and most ignored). Test: `overwrite_only_where_a_tool_writes`; the CLI's MCP test uses the tools of now.
