@@ -215,6 +215,7 @@ pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> Result<(Map<
         }
         let mut names: Vec<&str> = props.keys().map(String::as_str).chain(GLOBAL_ARGS.iter().copied()).collect();
         names.sort_unstable();
+        names.dedup();
         let near = closest(k, props.keys().map(String::as_str), 2);
         let next = if near.is_empty() {
             format!("the tool takes: {}", names.join(", "))
