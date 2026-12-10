@@ -1260,10 +1260,12 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
         // WHIQ (item 26, B52): a delete names what it deletes (with none it deleted the active sheet, or the sheet's last chart); a
         // sheet named by text is the sheet of that name ("2" was the third sheet unless one was named "2"), by a number its index
         "list_commands" => {
-            let mut v = b.call("engine.commands", pick(a, &["search"])).map_err(|e| classify(b, name, a, &e))?;
+            // (item 64.3, owner 2026-12-10: one way in the five engines — query, offset, limit, continue_from; the engine's own command
+            // list takes it as `search`)
+            let mut v = b.call("engine.commands", a.get("query").map_or(json!({}), |q| json!({"search": q}))).map_err(|e| classify(b, name, a, &e))?;
             crate::agent::with_extras(&mut v);
             // (item 29.8) the MCP's own command: several formats of a range in one step
-            let q = a.get("search").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let q = a.get("query").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
             let entry = crate::agent::format_range_entry();
             // a substring of its id or label, as the engine's own entries are searched
             let label = entry["label"].as_str().unwrap_or("").to_ascii_lowercase();

@@ -205,7 +205,7 @@ fn resources() {
 #[test]
 fn basic_tools() {
     let mut s = server();
-    let cmds = ok(&mut s, "list_commands", json!({"search": "bold"}));
+    let cmds = ok(&mut s, "list_commands", json!({"query": "bold"}));
     assert!(cmds["items"].as_array().unwrap().iter().any(|c| c["id"] == "home.bold"));
     let all = ok(&mut s, "list_commands", json!({}));
     // (item 64) one shape whether the list fits or is paged

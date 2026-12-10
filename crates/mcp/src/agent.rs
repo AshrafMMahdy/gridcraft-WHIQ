@@ -595,8 +595,8 @@ as `document` to act on that workbook while others are open (default: the active
 other — PDF, CSV, HTML — writes a copy); close frees one. read_range reads values (formulas: true the formulas, formatted: true \
 the displayed text), export_markdown reads any size as text, \
 inspect summarizes the workbook, render draws a range or sheet as a picture. Every other action is a command, run with execute \
-or many in one call with batch (one undo step, undone as a whole when one fails unless keepGoing): list_commands {search: \
-\"conditionalFormat\"} gives a command's full params (search: the whole list is long). The common ones: range.setValues {range: \"A1\", values: [[\"Item\", \"Cost\"], [\"Rent\", 1200]]} writes a block from its top-left cell \
+or many in one call with batch (one undo step, undone as a whole when one fails unless keepGoing): list_commands {query: \
+\"conditionalFormat\"} gives a command's full params (query: the whole list is long). The common ones: range.setValues {range: \"A1\", values: [[\"Item\", \"Cost\"], [\"Rent\", 1200]]} writes a block from its top-left cell \
 (strings starting with = are formulas, others read as typed: \"12%\", \"1/2/2024\") · cell.set {cell, input} · cell.get {cell} · format.range {range, bold, fillColor, numberFormat, \
 borders…} · home.insertRows / home.deleteRows {rows: \"Sheet!5:7\"} · home.insertColumns / home.deleteColumns {cols} · \
 home.insertSheet {name, before?} · sheet.rename {sheet, name} · home.deleteSheet {sheet} · insert.chart {range, type, title, at: \

@@ -817,11 +817,11 @@ fn annotations() {
     assert_eq!(files("execute"), cmds);
     assert_eq!(files("batch"), cmds);
     for id in cmds["commands"].as_object().unwrap().keys() {
-        let l = m.ok("list_commands", json!({"search": id}));
+        let l = m.ok("list_commands", json!({"query": id}));
         assert!(l.to_string().contains(&format!("\"{id}\"")), "{id} is a command: {l}");
     }
     // a command shows the parameters its route reads (the tool it replaced read them): an agent finds them with the command
-    let l = m.ok("list_commands", json!({"search": "table.convertToRange"}));
+    let l = m.ok("list_commands", json!({"query": "table.convertToRange"}));
     assert!(l.to_string().contains("clear?: bool"), "{l}");
     for t in tools {
         for k in t["_meta"]["whiq/files"]["read"].as_array().into_iter().flatten() {
@@ -836,7 +836,12 @@ fn annotations() {
     assert_eq!(get("close")["destructiveHint"], true);
     // structuredContent everywhere (the harness asserts it on each call).
     m.ok("inspect", json!({}));
-    m.ok("list_commands", json!({"search": "bold"}));
+    m.ok("list_commands", json!({"query": "bold"}));
+    // (item 64.3) one way in the five engines: query, offset, limit, continue_from — `search` went
+    let l = m.ok("list_commands", json!({"query": "home.", "offset": 1, "limit": 2}));
+    assert!(l["items"].as_array().unwrap().len() == 2 && l["total"].as_u64().unwrap() > 2 && l["offset"] == 1, "{l}");
+    let e = m.err("list_commands", json!({"search": "bold"}));
+    assert!(e.to_string().contains("query"), "{e}");
     m.ok("execute", json!({"command": "formulas.evaluate", "params": {"formula": "1+1"}}));
 }
 

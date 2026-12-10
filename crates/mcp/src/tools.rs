@@ -195,7 +195,7 @@ fn base_definitions() -> Vec<Value> {
             "List commands",
             "List GridCraft commands: id, label, ribbon path, shortcut, a parameter description (`params`) and whether it can run \
              right now. Use it to discover what execute can do (e.g. search \"sort\", \"border\", \"chart\", \"sheet\").",
-            obj(json!({"search": string("Case-insensitive substring matched against id, label and ribbon path")}), &[]),
+            obj(json!({"query": string("Case-insensitive substring matched against id, label and ribbon path")}), &[]),
             READ,
         ),
         // ----- workbook -----
@@ -605,7 +605,7 @@ pub(crate) fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Valu
             };
             exec(b, cmd, p)
         }
-        "list_commands" => b.call("engine.commands", pick(a, &["search"])),
+        "list_commands" => b.call("engine.commands", a.get("query").map_or(json!({}), |q| json!({"search": q}))),
         "inspect_workbook" => b.call("document.inspect", json!({})),
         "read_range" => b.call("sheet.read", pick(a, &["range", "sheet", "formulas", "formatted"])),
         // WHIQ (item 26, fault B15): `header` left out is true, as the tool says (the engine guesses like Excel's dialog, and a first row

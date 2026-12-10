@@ -1268,3 +1268,5 @@ listed with the desktop app only, as before.
 - **Item 64's blind review.** `overwrite` is an argument of the tools that write a file (save, render, render_preview, and now execute
   and batch, whose exports — file.exportCsv — took it only as a global argument), refused on any other (it was a common argument every
   tool took and most ignored). Test: `overwrite_only_where_a_tool_writes`; the CLI's MCP test uses the tools of now.
+- **Item 64.3 (owner, 2026-12-10).** list_commands takes `query` (it was `search`), with `offset`, `limit`, `continue_from`, as the
+  five engines now do. Test: the contract's list_commands paging and the refusal of `search`.
