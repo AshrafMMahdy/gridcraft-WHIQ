@@ -1948,6 +1948,16 @@ fn fit_read(v: &mut Value, part: RangeRef, q: &str) -> RangeRef {
 
 /// Turns an engine or backend message into an error the agent can act on.
 pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolError {
+    // (item 65) a script that failed at one of its steps (automate.runScript): the step's own failure, classified as that command's,
+    // and the fix is in the script — the call's parameters were fine
+    if let Some((n, cmd, inner)) = script_step_failure(msg) {
+        let mut ia = Args::new();
+        ia.insert("command".into(), json!(cmd));
+        let mut e = classify(b, "execute_command", &ia, inner);
+        e.reason = crate::contract::one_line(&format!("{}: {msg}", crate::agent::public_name(tool)));
+        e.next_step = format!("fix step {n} ({cmd}) in the script — {} — then run the script again", e.next_step);
+        return e;
+    }
     let m = msg.to_ascii_lowercase();
     let msg = format!("{}: {msg}", crate::agent::public_name(tool));
     let path = a.get("path").and_then(Value::as_str).unwrap_or("");
@@ -2013,7 +2023,7 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
         let wanted = a.get("command").and_then(Value::as_str).unwrap_or("");
         let ids = command_ids(b);
         let near = contract::closest(wanted, ids.iter().map(String::as_str), 5);
-        return ToolError::new("not_found", msg, "use one of the command ids in `closest`, or list_commands with a search word")
+        return ToolError::new("not_found", msg, "use one of the command ids in `closest`, or list_commands with a `query`")
             .with("closest", json!(near));
     }
     if m.contains("unknown sheet") || m.contains("no sheet") || (m.contains("sheet") && m.contains("not found")) {
@@ -2113,13 +2123,26 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
     {
         let next = if tool == "execute_command" {
             let cmd = a.get("command").and_then(Value::as_str).unwrap_or("");
-            format!("list_commands with search \"{cmd}\" shows the command's parameters; fix them and call again")
+            format!("list_commands with query \"{cmd}\" shows the command's parameters; fix them and call again")
         } else {
             "fix the arguments named in the reason and call again (tools/list has each tool's schema)".to_string()
         };
         return ToolError::new("invalid_argument", msg, next);
     }
     ToolError::new("failed", msg, "check the arguments against the tool's schema; inspect shows the current state")
+}
+
+/// (item 65) "…step N (command) failed: <the step's error> — nothing of the script was kept", as automate.runScript words a failing
+/// step: its number, its command and its own error.
+fn script_step_failure(msg: &str) -> Option<(String, String, &str)> {
+    let at = msg.find("step ")?;
+    let t = &msg[at + 5..];
+    let (n, rest) = t.split_once(" (")?;
+    let (cmd, tail) = rest.split_once(") failed: ")?;
+    if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) || cmd.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((n.to_string(), cmd.to_string(), tail.strip_suffix(" — nothing of the script was kept").unwrap_or(tail)))
 }
 
 /// WHIQ: a refusal by sheet or workbook protection: code `protected`, and a next step naming the

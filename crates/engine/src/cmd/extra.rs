@@ -989,6 +989,16 @@ fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
             all.get(name).and_then(Json::as_array).cloned().ok_or_else(|| bad("automate.runScript", format!("no script named {name:?} in this workbook (automate.allScripts lists them)")))?
         }
         (None, Some(path)) => {
+            // a script file is read whole into memory: one over this process's budget is refused in the script's own words (the
+            // general reader's advice, "save it as .xlsx", is for a data file)
+            let resolved = crate::file_access::resolve_relative(path, crate::file_access::Access::Read);
+            crate::file_access::check_read(&resolved).map_err(EngineError::Other)?;
+            let budget = gridcraft_core::memory::budget();
+            if let Ok(m) = std::fs::metadata(&resolved) {
+                if m.len() > budget {
+                    return Err(bad("automate.runScript", format!("{path} is {} MB; a script file is read whole into memory, and this process may use {} MB (--max-memory-mb): split it into smaller script files run one after another, or raise the engine's memory limit", m.len() >> 20, budget >> 20)));
+                }
+            }
             let bytes = crate::io::read_file(path)?;
             let v: Json = serde_json::from_slice(&bytes).map_err(|e| bad("automate.runScript", format!("{path} is not a script file: {e} — a script file is a JSON list of {{command, params}}")))?;
             let steps = v.as_array().cloned().ok_or_else(|| bad("automate.runScript", format!("{path} is not a script file: a script file is a JSON list of {{command, params}}")))?;
@@ -998,9 +1008,10 @@ fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
             steps
         }
     };
-    // AGREED LIMIT (owner, 2026-11-28): 100,000 steps — a recorded script longer than this is refused — why: item 26 rule 5, "Timers,
-    // memory, and safety - agreed" — arbitrary by agreement. (Item 26, C25: it ran the first 100,000 without a word; the script steps
-    // that record or run scripts are skipped, and the answer counts them.)
+    // AGREED LIMIT (owner, 2026-11-28): 100,000 steps — a script longer than this is refused (one saved in the workbook, or since item
+    // 65 a script file: the same command, the same limit) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by
+    // agreement. (Item 26, C25: it ran the first 100,000 without a word; the script steps that record or run scripts are skipped, and
+    // the answer counts them.)
     if steps.len() > 100_000 {
         return Err(bad("automate.runScript", format!("the script has {} steps: at most 100,000 run", steps.len())));
     }

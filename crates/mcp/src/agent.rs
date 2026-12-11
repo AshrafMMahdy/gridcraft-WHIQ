@@ -387,7 +387,7 @@ pub fn route(
     let classify = |b: &mut dyn Backend, e: String| crate::whiq::classify(b, "execute", &a, &e);
     let r: Result<Value, ToolError> = match *id {
         "format.range" => match crate::tools::check_against("format.range", &crate::tools::format_range_schema(), p) {
-            Err(e) => Err(err("invalid_argument", e, "list_commands with search \"format.range\" gives its parameters; fix them and call again")),
+            Err(e) => Err(err("invalid_argument", e, "list_commands with query \"format.range\" gives its parameters; fix them and call again")),
             Ok(()) => crate::tools::format_range(b, &a).map_err(|e| classify(b, e)),
         },
         "formulas.evaluate" => crate::tools::evaluate_formula(b, &a).map_err(|e| classify(b, e)),

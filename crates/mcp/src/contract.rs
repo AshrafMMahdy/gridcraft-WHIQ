@@ -101,7 +101,7 @@ impl ToolError {
 }
 
 /// A message on one line (errors from the engine can span several).
-fn one_line(s: &str) -> String {
+pub(crate) fn one_line(s: &str) -> String {
     let t: Vec<&str> = s.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).collect();
     t.join(" ")
 }

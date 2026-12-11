@@ -194,7 +194,7 @@ fn base_definitions() -> Vec<Value> {
             "list_commands",
             "List commands",
             "List GridCraft commands: id, label, ribbon path, shortcut, a parameter description (`params`) and whether it can run \
-             right now. Use it to discover what execute can do (e.g. search \"sort\", \"border\", \"chart\", \"sheet\").",
+             right now. Use it to discover what execute can do (e.g. query \"sort\", \"border\", \"chart\", \"sheet\").",
             obj(json!({"query": string("Case-insensitive substring matched against id, label and ribbon path")}), &[]),
             READ,
         ),

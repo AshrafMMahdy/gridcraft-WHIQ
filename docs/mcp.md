@@ -40,7 +40,7 @@ with a file open.
 | Tool | Arguments | Does |
 |---|---|---|
 | `execute_command` | `command`, `params?` | Runs **any** engine command (`cell.set`, `home.bold`, `data.removeDuplicates`, …). |
-| `list_commands` | `search?` | Command ids, labels, ribbon paths, shortcuts and parameter docs. |
+| `list_commands` | `query?`, `offset?`, `limit?`, `continue_from?` | Command ids, labels, ribbon paths, shortcuts and parameter docs, searched and paged. |
 | `inspect_workbook` | — | Sheets, used ranges, tables, charts, names, selection, history. |
 | `read_range` | `range?`, `sheet?`, `formulas?`, `formatted?` | Rows of values (default: the used range). |
 | `set_cell` / `get_cell` | `cell`, `input` / `cell` | Enter one cell / read value, formula, display text, style. |

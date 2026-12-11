@@ -47,6 +47,17 @@ fn errors_carry_code_reason_and_next_step() {
     let e = m.err("execute", json!({"command": "cell.set", "params": {"cell": "A1"}}));
     assert_eq!(e["code"], "invalid_argument", "{e}");
     assert!(e["reason"].as_str().unwrap().contains("input"), "{e}");
+    assert!(e["next_step"].as_str().unwrap().contains("list_commands with query \"cell.set\""), "the steer names list_commands' own argument: {e}");
+    // (item 65) a script file whose step fails: the step and its command are what to fix, in the script
+    std::fs::write(dir.join("s.script.json"), serde_json::to_vec(&json!([
+        {"command": "cell.set", "params": {"cell": "A1", "input": "x"}},
+        {"command": "cell.set", "params": {"cell": "not a cell!!", "input": "y"}}
+    ])).unwrap()).unwrap();
+    m.ok("new", json!({}));
+    let e = m.err("execute", json!({"command": "automate.runScript", "params": {"path": "s.script.json"}}));
+    assert_eq!(e["code"], "not_found", "the step's own failure (no such sheet): {e}");
+    assert!(e["reason"].as_str().unwrap().contains("step 2 (cell.set) failed") && e["reason"].as_str().unwrap().contains("nothing of the script was kept"), "{e}");
+    assert!(e["next_step"].as_str().unwrap().starts_with("fix step 2 (cell.set) in the script — use one of the sheet names"), "{e}");
     let e = m.err("execute", json!({"command": "home.bolt", "params": {"range": "A1"}}));
     assert_eq!(e["code"], "not_found");
     assert!(e["closest"].as_array().unwrap().iter().any(|c| c == "home.bold"), "{e}");
