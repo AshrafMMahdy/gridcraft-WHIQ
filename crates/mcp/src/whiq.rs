@@ -53,7 +53,8 @@ pub(crate) fn files_meta(name: &str) -> Option<Value> {
     // supervisor that stages them (`commands`: command id → the params keys)
     if matches!(name, "execute_command" | "batch") {
         return Some(json!({"read": [], "opens": false, "commands": {
-            "insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"], "pageLayout.background": ["path"]
+            "insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"], "pageLayout.background": ["path"],
+            "automate.runScript": ["path"]
         }}));
     }
     let (read, opens): (&[&str], bool) = match name {

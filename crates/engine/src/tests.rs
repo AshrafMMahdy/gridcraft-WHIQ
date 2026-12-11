@@ -3453,6 +3453,46 @@ fn whiq_pictures_keep_their_aspect_ratio_unless_unlocked() {
 }
 
 #[test]
+fn a_script_runs_from_a_file_and_is_not_kept_in_the_workbook() {
+    // WHIQ (item 65): Run Script from a script file (Excel's Automate runs a script kept outside the workbook).
+    let dir = std::env::temp_dir().join(format!("gc-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("audit.script.json");
+    std::fs::write(&file, serde_json::to_vec(&json!([
+        {"command": "cell.set", "params": {"cell": "A1", "input": "Objective"}},
+        {"command": "cell.set", "params": {"cell": "B1", "input": 40}},
+        {"command": "cell.set", "params": {"cell": "B2", "input": "=B1*2"}}
+    ])).unwrap()).unwrap();
+    let mut s = s();
+    let r = s.execute("automate.runScript", json!({"path": file.to_str().unwrap()})).unwrap();
+    assert_eq!(r["ran"], json!(3));
+    assert_eq!(v(&s, "A1"), Value::from("Objective"));
+    assert_eq!(v(&s, "B2"), Value::Number(80.0), "a formula step computes");
+    let listed = s.execute("automate.allScripts", json!({})).unwrap();
+    assert_eq!(listed, json!([]), "a script run from a file is not stored in the workbook: {listed}");
+    // refused in words: both or neither of name / path; a file that is no script; a step with no command
+    for (p, says) in [(json!({}), "one of them"), (json!({"name": "x", "path": "y"}), "one of them")] {
+        let e = s.execute("automate.runScript", p).unwrap_err().to_string();
+        assert!(e.contains(says), "{e}");
+    }
+    std::fs::write(&file, b"{\"not\": \"a list\"}").unwrap();
+    let e = s.execute("automate.runScript", json!({"path": file.to_str().unwrap()})).unwrap_err().to_string();
+    assert!(e.contains("is not a script file"), "{e}");
+    std::fs::write(&file, serde_json::to_vec(&json!([{"params": {}}])).unwrap()).unwrap();
+    let e = s.execute("automate.runScript", json!({"path": file.to_str().unwrap()})).unwrap_err().to_string();
+    assert!(e.contains("step 1 has no `command`"), "{e}");
+    // a failing step names itself, and nothing of the script stays
+    std::fs::write(&file, serde_json::to_vec(&json!([
+        {"command": "cell.set", "params": {"cell": "C1", "input": "half"}},
+        {"command": "cell.set", "params": {"cell": "not a cell!!", "input": "x"}}
+    ])).unwrap()).unwrap();
+    let e = s.execute("automate.runScript", json!({"path": file.to_str().unwrap()})).unwrap_err().to_string();
+    assert!(e.contains("step 2 (cell.set) failed") && e.contains("nothing of the script was kept"), "{e}");
+    assert_eq!(v(&s, "C1"), Value::Empty);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_command_that_fails_half_way_leaves_the_workbook_as_it_was() {
     // WHIQ (owner, 2026-11-05 "Undo the call"): a script whose third step fails used to keep its
     // first two steps (and their undo steps).

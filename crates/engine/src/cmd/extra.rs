@@ -193,7 +193,7 @@ pub fn specs() -> Vec<CommandSpec> {
             new_script
         ),
         cmd!(query "automate.allScripts", "All Scripts", ["Automate", "Scripting Tools"], None, "{} → saved scripts", has_doc, all_scripts),
-        cmd!("automate.runScript", "Run Script", [], None, "{name}", has_doc, run_script),
+        cmd!("automate.runScript", "Run Script", [], None, "{name | path: a script file — a list of {command, params}, as a recorded script holds}", has_doc, run_script),
         cmd!("automate.deleteScript", "Delete Script", [], None, "{name}", has_doc, delete_script),
         // Cell controls, themes, borders, styles
         cmd!(
@@ -976,10 +976,28 @@ fn all_scripts(s: &mut Session, _: &Json) -> Result<Json> {
     Ok(Json::Array(list))
 }
 
+/// WHIQ (item 65, owner 2026-12-11): a script runs by its name in this workbook, or from a script file (`path`), as Excel's
+/// Automate runs a script kept outside the workbook: a file of steps another program wrote (the optimisation helper's audit
+/// workbook) runs here without passing through the caller, and nothing of it is stored in the workbook.
 fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
-    let name = str_param(p, "name").ok_or_else(|| bad("automate.runScript", "missing `name`"))?;
-    let all = stash_get(&s.doc()?.wb, SCRIPTS_NAME);
-    let steps = all.get(name).and_then(Json::as_array).cloned().ok_or_else(|| bad("automate.runScript", "no such script"))?;
+    let steps = match (str_param(p, "name"), str_param(p, "path")) {
+        (Some(_), Some(_)) | (None, None) => {
+            return Err(bad("automate.runScript", "give `name` (a script saved in this workbook: automate.allScripts lists them) or `path` (a script file), one of them"))
+        }
+        (Some(name), None) => {
+            let all = stash_get(&s.doc()?.wb, SCRIPTS_NAME);
+            all.get(name).and_then(Json::as_array).cloned().ok_or_else(|| bad("automate.runScript", format!("no script named {name:?} in this workbook (automate.allScripts lists them)")))?
+        }
+        (None, Some(path)) => {
+            let bytes = crate::io::read_file(path)?;
+            let v: Json = serde_json::from_slice(&bytes).map_err(|e| bad("automate.runScript", format!("{path} is not a script file: {e} — a script file is a JSON list of {{command, params}}")))?;
+            let steps = v.as_array().cloned().ok_or_else(|| bad("automate.runScript", format!("{path} is not a script file: a script file is a JSON list of {{command, params}}")))?;
+            if let Some(i) = steps.iter().position(|st| !st.get("command").is_some_and(Json::is_string)) {
+                return Err(bad("automate.runScript", format!("{path}: step {} has no `command` (each step is {{command, params}}); nothing was run", i + 1)));
+            }
+            steps
+        }
+    };
     // AGREED LIMIT (owner, 2026-11-28): 100,000 steps — a recorded script longer than this is refused — why: item 26 rule 5, "Timers,
     // memory, and safety - agreed" — arbitrary by agreement. (Item 26, C25: it ran the first 100,000 without a word; the script steps
     // that record or run scripts are skipped, and the answer counts them.)
@@ -993,7 +1011,9 @@ fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
             skipped += 1;
             continue;
         }
-        s.execute(id, st["params"].clone())?;
+        // a step that fails stops the script and says which step it was; the call is undone whole (a command that fails half-way
+        // leaves the workbook as it was), so nothing of the script stays
+        s.execute(id, st["params"].clone()).map_err(|e| bad("automate.runScript", format!("step {} ({id}) failed: {e} — nothing of the script was kept", n + skipped + 1)))?;
         n += 1;
     }
     let mut out = json!({"ran": n});
