@@ -991,13 +991,12 @@ fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         (None, Some(path)) => {
             // a script file is read whole into memory: one over this process's budget is refused in the script's own words (the
             // general reader's advice, "save it as .xlsx", is for a data file)
-            let resolved = crate::file_access::resolve_relative(path, crate::file_access::Access::Read);
-            crate::file_access::check_read(&resolved).map_err(EngineError::Other)?;
             let budget = gridcraft_core::memory::budget();
-            if let Ok(m) = std::fs::metadata(&resolved) {
-                if m.len() > budget {
-                    return Err(bad("automate.runScript", format!("{path} is {} MB; a script file is read whole into memory, and this process may use {} MB (--max-memory-mb): split it into smaller script files run one after another, or raise the engine's memory limit", m.len() >> 20, budget >> 20)));
-                }
+            // (item 68: its size through `io`, which checks the read root, as every file a command touches)
+            if let Some(len) = crate::io::file_len(path)?
+                && len > budget
+            {
+                return Err(bad("automate.runScript", format!("{path} is {} MB; a script file is read whole into memory, and this process may use {} MB (--max-memory-mb): split it into smaller script files run one after another, or raise the engine's memory limit", len >> 20, budget >> 20)));
             }
             let bytes = crate::io::read_file(path)?;
             let v: Json = serde_json::from_slice(&bytes).map_err(|e| bad("automate.runScript", format!("{path} is not a script file: {e} — a script file is a JSON list of {{command, params}}")))?;

@@ -265,6 +265,18 @@ fn save_bytes_unchecked(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec
 /// other formats are encoded first. Returns the bytes written.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_to_path(wb: &Workbook, path: &str, kind: Option<FileKind>) -> Result<u64> {
+    save_to_path_stamping(wb, path, kind, true)
+}
+
+/// WHIQ (item 68): [`save_to_path`] of a workbook whose save time the caller has set on it already (the document's own save, which
+/// keeps them, so that a later save keeps when it was created and the file opened again is what the document holds).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_to_path_stamped(wb: &Workbook, path: &str, kind: Option<FileKind>) -> Result<u64> {
+    save_to_path_stamping(wb, path, kind, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_to_path_stamping(wb: &Workbook, path: &str, kind: Option<FileKind>, stamp: bool) -> Result<u64> {
     let kind = match kind.or_else(|| FileKind::from_path(path)) {
         Some(k) => k,
         None => return save_bytes(wb, path).map(|b| b.len() as u64),
@@ -282,8 +294,8 @@ pub fn save_to_path(wb: &Workbook, path: &str, kind: Option<FileKind>) -> Result
     }
     let xk = gridcraft_xlsx::XlsxKind::from_path(path);
     // WHIQ: the file says when it was created (kept from the file it was read from) and saved (now).
-    let stamped = stamp_saved(wb);
-    let wb = &stamped;
+    let stamped = if stamp { Some(stamp_saved(wb)) } else { None };
+    let wb = stamped.as_ref().unwrap_or(wb);
     let mut n = 0;
     write_file_with(path, &mut |f| {
         {
@@ -301,13 +313,18 @@ pub fn save_to_path(wb: &Workbook, path: &str, kind: Option<FileKind>) -> Result
 #[cfg(not(target_arch = "wasm32"))]
 fn stamp_saved(wb: &Workbook) -> Workbook {
     let mut w = wb.clone();
+    stamp_now(&mut w);
+    w
+}
+
+/// WHIQ: set the save time (`modified`) to now, and `created` too when it has none.
+pub fn stamp_now(w: &mut Workbook) {
     if let Some(now) = w3cdtf_now() {
         if w.props.created.is_empty() {
             w.props.created = now.clone();
         }
         w.props.modified = now;
     }
-    w
 }
 
 /// Now as W3CDTF (`2026-10-31T08:09:10Z`), the form OOXML core properties take.
@@ -316,6 +333,11 @@ pub fn w3cdtf_now() -> Option<String> {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let (y, m, d) = gridcraft_core::date::civil_from_days(days);
     Some(format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn save_to_path_stamped(wb: &Workbook, path: &str, kind: Option<FileKind>) -> Result<u64> {
+    save_to_path(wb, path, kind)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -466,11 +488,47 @@ fn html_cell_css(wb: &Workbook, sh: &Sheet, c: CellRef) -> String {
         _ => "left",
     };
     let _ = write!(css, "text-align:{align};");
+    // WHIQ (item 68): as Excel's web page and its copy write a cell: its font where it is not the workbook's, its own borders
+    // (never the gridlines, which are not borders), wrapping and vertical alignment
+    if !st.font.name.is_empty() && st.font.name != gridcraft_model::DEFAULT_FONT {
+        let _ = write!(css, "font-family:'{}';", st.font.name.replace(['\'', '"', ';', '<', '>'], ""));
+    }
+    if (st.font.size - gridcraft_model::DEFAULT_FONT_SIZE).abs() > f32::EPSILON && st.font.size > 0.0 {
+        let _ = write!(css, "font-size:{}pt;", st.font.size);
+    }
+    match (st.font.underline != gridcraft_model::Underline::None, st.font.strike) {
+        (true, true) => css.push_str("text-decoration:underline line-through;"),
+        (true, false) => css.push_str("text-decoration:underline;"),
+        (false, true) => css.push_str("text-decoration:line-through;"),
+        _ => {}
+    }
+    for (side, line) in [("top", &st.borders.top), ("right", &st.borders.right), ("bottom", &st.borders.bottom), ("left", &st.borders.left)] {
+        if line.is_none() {
+            continue;
+        }
+        use gridcraft_model::BorderStyle as B;
+        let kind = match line.style {
+            B::Dashed | B::MediumDashed | B::DashDot | B::MediumDashDot | B::DashDotDot | B::MediumDashDotDot | B::SlantDashDot => "dashed",
+            B::Dotted | B::Hair => "dotted",
+            B::Double => "double",
+            _ => "solid",
+        };
+        let color = line.color.hex(&wb.theme).unwrap_or_else(|| "#000000".into());
+        let _ = write!(css, "border-{side}:{}px {kind} {color};", line.style.width());
+    }
+    if st.align.wrap {
+        css.push_str("white-space:normal;");
+    }
+    match st.align.v {
+        gridcraft_model::VAlign::Top => css.push_str("vertical-align:top;"),
+        gridcraft_model::VAlign::Center => css.push_str("vertical-align:middle;"),
+        _ => {}
+    }
     css
 }
 
-const CLIPBOARD_HTML_MAX_BYTES: usize = 4 * 1024 * 1024;
-const CLIPBOARD_HTML_MAX_CELLS: u64 = 10_000;
+pub(crate) const CLIPBOARD_HTML_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const CLIPBOARD_HTML_MAX_CELLS: u64 = 10_000;
 
 /// An HTML fragment for the same range as `plain_text`, previously produced by
 /// `display::range_text`. Large copies keep plain text only; never return a partial table.
@@ -500,7 +558,7 @@ pub(crate) fn range_html(wb: &Workbook, sheet: usize, r: RangeRef, plain_text: &
                 String::new()
             };
             let css = html_cell_css(wb, sh, c);
-            write!(out, "<td style=\"border:1px solid #d4d4d4;padding:2px 4px;white-space:pre-wrap;{css}\"{span}>").ok()?;
+            write!(out, "<td style=\"padding:2px 4px;white-space:pre-wrap;{css}\"{span}>").ok()?;
             // Use the visible selected cell, even when the merge's original anchor
             // is outside the range or hidden. This matches the plain-text copy.
             let text = crate::display::cell_text(wb, sh, c);
@@ -548,14 +606,30 @@ const HTML_EXPORT_MAX_ROWS: u32 = 100_001;
 
 /// A sheet as a standalone HTML table (Save as Web Page).
 pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
+    to_html_range(wb, sheet, None)
+}
+
+/// WHIQ (item 68): Save as Web Page of `range` (Excel's "Selection"), else of the sheet's used range: one HTML table with the
+/// columns' widths and each cell's formatting, as Excel writes its web page — a page Word's Insert Text from File and
+/// PowerPoint's Paste take as a table. Gridlines are not drawn: they are not borders (Excel's web page has none).
+pub fn to_html_range(wb: &Workbook, sheet: usize, range: Option<RangeRef>) -> Result<String> {
     let Some(sh) = wb.sheet(sheet) else { return Ok(String::new()) };
     let mut out = String::new();
     let _ = write!(
         out,
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title><style>table{{border-collapse:collapse;font-family:Calibri,Carlito,Arial,sans-serif;font-size:11pt}}td{{border:1px solid #d4d4d4;padding:2px 4px;white-space:nowrap}}</style></head><body><table>",
-        esc(&sh.name)
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title><style>table{{border-collapse:collapse;font-family:'{}',Carlito,Arial,sans-serif;font-size:{}pt}}td{{padding:2px 4px;white-space:nowrap}}</style></head><body><table>",
+        esc(&sh.name),
+        gridcraft_model::DEFAULT_FONT,
+        gridcraft_model::DEFAULT_FONT_SIZE
     );
-    if let Some(r) = sh.used_range() {
+    if let Some(r) = range.or_else(|| sh.used_range()) {
+        // the columns' widths (pixels at 96 per inch, written in points)
+        for col in r.start.col..=r.end.col {
+            let w = sh.col_width(col);
+            if w > 0.0 {
+                let _ = write!(out, "<col style=\"width:{}pt\">", (w * 0.75 * 100.0).round() / 100.0);
+            }
+        }
         if r.height() > HTML_EXPORT_MAX_ROWS {
             return Err(EngineError::Other(format!(
                 "the sheet is too tall for a web page ({} rows, at most {HTML_EXPORT_MAX_ROWS}). Save as .xlsx or CSV instead.",
@@ -569,17 +643,24 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
             out.push_str("<tr>");
             for col in r.start.col..=r.end.col {
                 let c = CellRef::new(row, col);
-                if sh.merges.iter().any(|m| m.contains(c) && m.start != c) {
+                if sh.col_width(col) <= 0.0 {
                     continue;
                 }
-                let css = html_cell_css(wb, sh, c);
-                let span = sh
-                    .merges
-                    .iter()
-                    .find(|m| m.start == c)
-                    .map(|m| format!(" rowspan=\"{}\" colspan=\"{}\"", m.height(), m.width()))
-                    .unwrap_or_default();
-                let _ = write!(out, "<td style=\"{css}\"{span}>{}</td>", esc(&crate::display::cell_text(wb, sh, c)));
+                // a merged area spans what of it lies in the range, its text in the first cell there
+                let merged = sh.merges.iter().find(|m| m.contains(c)).and_then(|m| m.intersection(&r).map(|v| (*m, v)));
+                let span = match merged {
+                    Some((_, v)) if v.start != c => continue,
+                    Some((_, v)) => {
+                        // its rows and columns shown (a hidden one is not written)
+                        let rows = (v.start.row..=v.end.row).filter(|rr| !sh.is_row_hidden(*rr)).count();
+                        let cols = (v.start.col..=v.end.col).filter(|cc| sh.col_width(*cc) > 0.0).count();
+                        format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
+                    }
+                    None => String::new(),
+                };
+                let at = merged.map_or(c, |(m, _)| m.start);
+                let css = html_cell_css(wb, sh, at);
+                let _ = write!(out, "<td style=\"{css}\"{span}>{}</td>", esc(&crate::display::cell_text(wb, sh, at)));
             }
             out.push_str("</tr>");
         }
@@ -607,6 +688,19 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
         )));
     }
     std::fs::read(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+}
+
+/// WHIQ: the size of the file at `path`, inside the read root; `None` when it cannot be told (the read that follows says why).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn file_len(path: &str) -> Result<Option<u64>> {
+    let path = &crate::file_access::resolve_relative(path, crate::file_access::Access::Read);
+    crate::file_access::check_read(path).map_err(EngineError::Other)?;
+    Ok(std::fs::metadata(path).ok().map(|m| m.len()))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn file_len(_path: &str) -> Result<Option<u64>> {
+    Ok(None)
 }
 
 /// WHIQ: the file at `path` opened for reading, inside the read root (readers that stream it).

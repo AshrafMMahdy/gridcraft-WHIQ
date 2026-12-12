@@ -521,11 +521,27 @@ impl Session {
     pub fn execute_headless_all_read(&mut self, id: &str, params: Json) -> Result<Json> {
         // (a key sent as null is no parameter; a key the command's own description names is its parameter, however it is read)
         let named = find_command(id).map_or("", |c| c.params);
+        // WHIQ (item 68): named as one of its keys — at the top of its `{…}`, where a key stands (after `{`, `,` or another key's
+        // `|`), followed by `?`, `:`, `,`, `|` or `}` — not a word of a value's description: sheet.activate {"name": …} passed
+        // because its `{sheet: index | name}` holds the word, and answered the active sheet unchanged, without a word
         let documented = |k: &str| {
             named.match_indices(k).any(|(i, _)| {
-                let before = named[..i].chars().next_back();
-                let after = named[i + k.len()..].chars().next();
-                !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                let before = &named[..i];
+                let (mut brace, mut nest) = (0i32, 0i32);
+                for c in before.chars() {
+                    match c {
+                        '{' => brace += 1,
+                        '}' => brace -= 1,
+                        '[' | '(' => nest += 1,
+                        ']' | ')' => nest -= 1,
+                        _ => {}
+                    }
+                }
+                let seg = &before[before.rfind(['{', ',']).map_or(0, |p| p + 1)..];
+                let seg = seg.trim();
+                let key_place = brace == 1 && nest == 0 && !seg.contains(':') && (seg.is_empty() || seg.ends_with('|'));
+                let after = named[i + k.len()..].trim_start_matches('?').trim_start();
+                key_place && (after.is_empty() || after.starts_with([':', ',', '|', '}']))
             })
         };
         let keys: Vec<String> = params

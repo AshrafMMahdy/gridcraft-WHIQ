@@ -888,8 +888,17 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected };
     s.clipboard = Some(clip);
     let mut result = json!({"range": range.a1(), "text": text});
+    let asked = any_param(p, "html").and_then(Json::as_bool) == Some(true);
     if let Some(html) = html {
         result["html"] = Json::String(html);
+    } else if asked {
+        // WHIQ (item 68): the HTML left out of a large copy is said (it was simply missing), with the way to carry the formatting
+        result["note"] = json!(format!(
+            "the HTML of {} is not made for a copy this large (over {} cells or {} MB of text); `text` holds the cells — to carry their formatting to Word or PowerPoint, save the range as a web page: file.exportHtml with `range`",
+            range.a1(),
+            crate::io::CLIPBOARD_HTML_MAX_CELLS,
+            crate::io::CLIPBOARD_HTML_MAX_BYTES >> 20
+        ));
     }
     Ok(result)
 }
@@ -1044,7 +1053,16 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
         }
         Ok(())
     })?;
-    Ok(json!({"rows": h, "cols": w}))
+    let mut out = json!({"rows": h, "cols": w});
+    // WHIQ (item 68): HTML too large to read is said (the numbers it records were not taken, without a word)
+    if let Some(big) = str_param(p, "html").filter(|t| t.len() > crate::clip_html::MAX_HTML) {
+        out["note"] = json!(format!(
+            "the clipboard's HTML is {} MB, over the {} MB paste reads, so the cells were read from the text alone",
+            big.len() >> 20,
+            crate::clip_html::MAX_HTML >> 20
+        ));
+    }
+    Ok(out)
 }
 
 /// A pasted cell that came out as text ("Rp10,000.00" isn't en-US input) becomes the number the

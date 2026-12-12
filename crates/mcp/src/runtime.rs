@@ -688,8 +688,9 @@ fn find_recovered(dir: &Path) -> Vec<Value> {
             it.filter_map(|e| e.ok())
                 .filter(|e| {
                     let n = e.file_name().to_string_lossy().into_owned();
-                    // Not an atomic write's temporary file a crash left (`<name>.sctmp`).
-                    n.contains(".recovered-") && !n.starts_with("OLD_") && !n.ends_with(".sctmp") && e.path().is_file()
+                    // Not an atomic write's temporary file a crash left (`<name>.sctmp`); WHIQ (item 68): only GridCraft's own
+                    // (.xlsx) — another engine's in the same folder (a document, a schedule) is not this server's unsaved work
+                    n.contains(".recovered-") && !n.starts_with("OLD_") && n.to_ascii_lowercase().ends_with(".xlsx") && e.path().is_file()
                 })
                 .map(|e| e.path().display().to_string())
                 .collect()
@@ -1315,6 +1316,25 @@ fn evict(server: &mut Server, shared: &Shared, reason: String) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn only_gridcrafts_own_recovered_files_are_found() {
+        // WHIQ (item 68): another engine's recovered file in the same folder (the P6 clone's schedule, WordCraft's document)
+        let dir = std::env::temp_dir().join(format!("gridcraft-recover-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [
+            "book.recovered-20261212-101010.xlsx",
+            "zone2.recovered-20261212-101012.xer",
+            "report.recovered-20261212-101013.docx",
+            "book.recovered-20261212-101014.xlsx.sctmp",
+        ] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let found = super::find_recovered(&dir);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0]["path"].as_str().is_some_and(|p| p.ends_with("book.recovered-20261212-101010.xlsx")), "{found:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn stamps_and_job_ids() {

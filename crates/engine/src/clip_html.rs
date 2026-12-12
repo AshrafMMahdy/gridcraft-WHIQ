@@ -8,7 +8,7 @@
 //! attributes are read; everything else in the markup is ignored.
 
 /// Largest clipboard HTML we look at; past this the paste uses the plain text alone.
-const MAX_HTML: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_HTML: usize = 16 * 1024 * 1024;
 /// Widest `colspan` honoured (the sheet's column count).
 const MAX_SPAN: usize = gridcraft_core::MAX_COLS as usize;
 

@@ -14,7 +14,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64}", has_doc, save_bytes),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool}", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, range?} (range: only those cells, e.g. \"A1:L500000\"; streamed, no size limit)", has_doc, |s, p| export(s, p, "csv")),
-        cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
+        cmd!(
+            noundo "file.exportHtml",
+            "Save as Web Page",
+            ["File", "Export"],
+            None,
+            "{path, sheet?, range?: \"A1:G40\" (Excel's Selection: only those cells; default the sheet's used range)} — one table with the columns' widths and each cell's formatting, as Word's Insert Text from File and PowerPoint's Paste take it",
+            has_doc,
+            |s, p| export(s, p, "html")
+        ),
         cmd!(
             "file.properties",
             "Properties",
@@ -155,10 +163,27 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     // The document's own file keeps the format its content had when opened; any other path
     // goes by its extension. Relative paths to linked workbooks are rewritten for the new folder.
     let kind = crate::io::FileKind::from_path(&path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path.as_str())));
+    // WHIQ (item 68): a save that becomes the document's file keeps the times it writes (when created, when saved) on the
+    // document: the next save kept no creation time (it wrote a new one), and opening the file again said a save "would drop" both
+    let own = matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json));
+    let before = own.then(|| d.wb.props.clone());
+    if own {
+        crate::io::stamp_now(std::sync::Arc::make_mut(&mut d.wb));
+    }
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
     // WHIQ: an .xlsx streams into the file.
-    let bytes = crate::io::save_to_path(wb, &path, kind)?;
+    let saved = if own { crate::io::save_to_path_stamped(wb, &path, kind) } else { crate::io::save_to_path(wb, &path, kind) };
+    let bytes = match saved {
+        Ok(b) => b,
+        Err(e) => {
+            // a save that failed leaves the document's times as they were
+            if let Some(p) = before {
+                std::sync::Arc::make_mut(&mut d.wb).props = p;
+            }
+            return Err(e);
+        }
+    };
     // WHIQ: a macro-enabled workbook saved in a format without macros loses them: say so.
     let mut warnings: Vec<String> = vec![];
     if wb.vba_project.is_some() && !matches!(kind, Some(crate::io::FileKind::Json)) && !gridcraft_xlsx::XlsxKind::from_path(&path).is_macro_enabled()
@@ -230,6 +255,17 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
         let delimiter = if ext == "tsv" { b'\t' } else { wb.csv_delimiter.unwrap_or(b',') };
         let (rows, bytes) = crate::io::export_csv_range(&wb, sh, Some(r), delimiter, &target)?;
         return Ok(json!({"path": target, "bytes": bytes, "range": r.a1(), "rows": rows, "columns": r.width()}));
+    }
+    // WHIQ (item 68): Save as Web Page of a range, as Excel's "Selection"
+    #[cfg(not(target_arch = "wasm32"))]
+    if ext == "html"
+        && let Some(text) = str_param(p, "range")
+    {
+        let r = gridcraft_core::RangeRef::parse(text.rsplit('!').next().unwrap_or(text))
+            .ok_or_else(|| bad("file.exportHtml", format!("`{text}` is not a range (e.g. A1:G40)")))?;
+        let html = crate::io::to_html_range(&wb, wb.active_sheet, Some(r))?;
+        crate::io::write_file(&target, html.as_bytes())?;
+        return Ok(json!({"path": target, "bytes": html.len(), "range": r.a1(), "rows": r.height(), "columns": r.width()}));
     }
     let bytes = crate::io::save_to_path(&wb, &target, None)?;
     Ok(json!({"path": target, "bytes": bytes}))

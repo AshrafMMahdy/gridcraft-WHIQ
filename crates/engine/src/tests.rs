@@ -3609,3 +3609,77 @@ fn a_chart_from_areas_apart_is_made_as_excel_makes_it() {
     let e = s.execute("range.fill", json!({"range": "Sheet1!A1:A3,Other!B1:B3", "input": "x"})).unwrap_err().to_string();
     assert!(e.contains("different sheets"), "{e}");
 }
+
+
+// WHIQ (item 68): Save as Web Page of a range, as Excel's "Selection", the door to Word and PowerPoint
+#[test]
+fn a_range_saved_as_a_web_page_carries_its_widths_and_formatting() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["Activity", "Name", "Float"], ["A1", "Raft", -35], ["A2", "Walls", 12]]})).unwrap();
+    s.execute("home.bold", json!({"range": "A1:C1"})).unwrap();
+    s.execute("home.borders", json!({"range": "A2:C2", "preset": "bottom"})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "B:B", "width": 120})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "B3:D3"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("gc-web-range-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("range.html");
+    let r = s.execute("file.exportHtml", json!({"path": out.to_str().unwrap(), "range": "A1:C3"})).unwrap();
+    assert_eq!((r["range"].as_str(), r["rows"].as_u64(), r["columns"].as_u64()), (Some("A1:C3"), Some(3), Some(3)), "{r}");
+    let html = std::fs::read_to_string(&out).unwrap();
+    // one <col> per column, the widened one wider
+    let cols: Vec<f64> = html.match_indices("<col style=\"width:").map(|(i, m)| html[i + m.len()..].split("pt").next().unwrap().parse().unwrap()).collect();
+    assert_eq!(cols.len(), 3, "{html}");
+    assert!(cols[1] > cols[0], "{cols:?}");
+    // the cells' own borders, never the gridlines
+    assert!(html.contains("border-bottom:1px solid"), "{html}");
+    assert!(!html.contains("#d4d4d4"), "gridlines are not borders: {html}");
+    assert!(html.contains("font-weight:bold"), "{html}");
+    // a merged area spans what of it lies in the range
+    assert!(html.contains("colspan=\"2\""), "{html}");
+    assert!(!html.contains(">Walls<") || html.matches("<tr>").count() == 3, "{html}");
+    let e = s.execute("file.exportHtml", json!({"path": out.to_str().unwrap(), "range": "not a range"})).unwrap_err().to_string();
+    assert!(e.contains("is not a range"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_parameter_named_only_in_a_values_description_is_refused() {
+    // WHIQ (item 68): sheet.activate {"name": …} passed because its `{sheet: index | name}` holds the word
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    let e = s.execute_headless_all_read("sheet.activate", json!({"name": "Sheet1"})).unwrap_err().to_string();
+    assert!(e.contains("`name` is not read by `sheet.activate`"), "{e}");
+    // its own key is taken
+    s.execute_headless_all_read("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    // a key after another key's `|` is one (chart.shapeFill's `{chart? | kind: shape, …}`)
+    let named = crate::cmd::find_command("chart.shapeFill").map(|c| c.params).unwrap_or_default();
+    assert!(named.contains("| kind"), "{named}");
+}
+
+#[test]
+fn a_large_copys_html_left_out_is_said() {
+    let mut s = s();
+    let r = s.execute("edit.copy", json!({"range": "A1:Z500", "html": true})).unwrap();
+    assert!(r.get("html").is_none());
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("file.exportHtml with `range`")), "{r}");
+    let r = s.execute("edit.copy", json!({"range": "A1:B2", "html": true})).unwrap();
+    assert!(r["html"].as_str().is_some_and(|h| !h.contains("#d4d4d4")), "{r}");
+}
+
+#[test]
+fn a_save_keeps_its_times_on_the_document() {
+    // WHIQ (item 68): the next save kept no creation time, and opening the file again said a save would drop both
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("gc-save-times-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("book.xlsx");
+    s.execute("file.saveAs", json!({"path": path.to_str().unwrap()})).unwrap();
+    let created = s.doc().unwrap().wb.props.created.clone();
+    assert!(!created.is_empty() && !s.doc().unwrap().wb.props.modified.is_empty());
+    assert!(!s.doc().unwrap().is_dirty(), "the save leaves the document clean");
+    s.execute("cell.set", json!({"cell": "A2", "input": "y"})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.props.created, created, "the creation time is kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
