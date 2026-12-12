@@ -112,7 +112,6 @@ pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 pub fn range_text(wb: &Workbook, sheet: usize, r: RangeRef) -> String {
     let Some(sh) = wb.sheet(sheet) else { return String::new() };
     let mut out = String::new();
-    let r = clipboard_range(r);
     for row in r.start.row..=r.end.row {
         if sh.is_row_hidden(row) {
             continue;
@@ -137,9 +136,11 @@ pub fn range_text(wb: &Workbook, sheet: usize, r: RangeRef) -> String {
     out
 }
 
-/// The existing plain-text clipboard limit, shared with its HTML representation.
-pub(crate) fn clipboard_range(r: RangeRef) -> RangeRef {
-    if r.count() > 2_000_000 { RangeRef::new(r.start, r.start.offset_clamped(1999, 999)) } else { r }
+/// WHIQ (item 68): the most a copy's text or HTML may take — this process's memory budget, as for a
+/// file read whole. (A copy over 2,000,000 cells was cut to its first 2,000 rows by 1,000 columns
+/// without a word.)
+pub(crate) fn clipboard_budget() -> usize {
+    usize::try_from(gridcraft_core::memory::budget()).unwrap_or(usize::MAX)
 }
 
 /// Status-bar statistics for a selection: average, count (non-empty), numerical count, min,

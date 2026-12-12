@@ -240,17 +240,32 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     let ext = if ext == "csv" && path.to_ascii_lowercase().ends_with(".tsv") { "tsv" } else { ext };
     let d = s.doc()?;
     let mut wb = (*d.wb).clone();
-    if any_param(p, "sheet").is_some() {
-        wb.active_sheet = target_sheet(s, p)?;
+    // WHIQ (item 68): the sheet `sheet` names, else the one the range names ("Sheet2!A1:G40" exported the active sheet's cells)
+    let sheet = target_sheet(s, p)?;
+    if let (Some(named), Some(text)) = (any_param(p, "sheet"), str_param(p, "range"))
+        && let (Some(prefix), _) = super::split_sheet(text)
+        && wb.sheet_index(&prefix) != Some(sheet)
+    {
+        return Err(bad("file.export", format!("`sheet` ({named}) and `range` ({text}) name different sheets; send one of them")));
     }
+    wb.active_sheet = sheet;
+    // a range as given, its sheet's name taken off; whole columns or rows are the part of them that holds data, as a copy takes them
+    let range_of = |cmd: &str, text: &str, eg: &str| -> Result<gridcraft_core::RangeRef> {
+        let r =
+            gridcraft_core::RangeRef::parse(super::split_sheet(text).1).ok_or_else(|| bad(cmd, format!("`{text}` is not a range (e.g. {eg})")))?;
+        if !(r.is_full_cols() || r.is_full_rows()) {
+            return Ok(r);
+        }
+        let used = wb.sheet(sheet).and_then(|sh| sh.used_range()).unwrap_or(gridcraft_core::RangeRef::cell(r.start));
+        Ok(r.intersection(&used.union(&gridcraft_core::RangeRef::cell(r.start))).unwrap_or(r))
+    };
     let target = if path.ends_with(&format!(".{ext}")) { path.clone() } else { format!("{path}.{ext}") };
     // WHIQ: `range` exports only those cells (the bulk read: read_range with `path`), streamed.
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(ext, "csv" | "tsv")
         && let Some(text) = str_param(p, "range")
     {
-        let r = gridcraft_core::RangeRef::parse(text.rsplit('!').next().unwrap_or(text))
-            .ok_or_else(|| bad("file.exportCsv", format!("`{text}` is not a range (e.g. A1:L500000)")))?;
+        let r = range_of("file.exportCsv", text, "A1:L500000")?;
         let sh = wb.sheet(wb.active_sheet).ok_or_else(|| bad("file.exportCsv", "no such sheet"))?;
         let delimiter = if ext == "tsv" { b'\t' } else { wb.csv_delimiter.unwrap_or(b',') };
         let (rows, bytes) = crate::io::export_csv_range(&wb, sh, Some(r), delimiter, &target)?;
@@ -261,17 +276,37 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     if ext == "html"
         && let Some(text) = str_param(p, "range")
     {
-        let r = gridcraft_core::RangeRef::parse(text.rsplit('!').next().unwrap_or(text))
-            .ok_or_else(|| bad("file.exportHtml", format!("`{text}` is not a range (e.g. A1:G40)")))?;
+        let r = range_of("file.exportHtml", text, "A1:G40")?;
         let html = crate::io::to_html_range(&wb, wb.active_sheet, Some(r))?;
         crate::io::write_file(&target, html.as_bytes())?;
-        return Ok(json!({"path": target, "bytes": html.len(), "range": r.a1(), "rows": r.height(), "columns": r.width()}));
+        // the rows and columns written: hidden ones are left out, as Excel leaves them out of a web page
+        let (rows, columns) = wb.sheet(wb.active_sheet).map_or((0, 0), |sh| {
+            (
+                (r.start.row..=r.end.row).filter(|x| !sh.is_row_hidden(*x)).count(),
+                (r.start.col..=r.end.col).filter(|x| sh.col_width(*x) > 0.0).count(),
+            )
+        });
+        let mut out = json!({"path": target, "bytes": html.len(), "range": r.a1(), "sheet": wb.sheet(wb.active_sheet).map(|sh| sh.name.clone()), "rows": rows, "columns": columns});
+        if rows < r.height() as usize || columns < r.width() as usize {
+            out["note"] = json!(format!(
+                "{} hidden rows and {} hidden columns of {} were left out, as Excel leaves them out of a web page",
+                r.height() as usize - rows,
+                r.width() as usize - columns,
+                r.a1()
+            ));
+        }
+        return Ok(out);
     }
     let bytes = crate::io::save_to_path(&wb, &target, None)?;
     Ok(json!({"path": target, "bytes": bytes}))
 }
 
 fn properties(s: &mut Session, p: &Json) -> Result<Json> {
+    const KEYS: [&str; 7] = ["title", "subject", "author", "company", "keywords", "description", "lastModifiedBy"];
+    // WHIQ (item 68): reading them changes nothing (the workbook was marked changed, and saving stamped new times)
+    if !KEYS.iter().any(|k| any_param(p, k).is_some()) {
+        return Ok(serde_json::to_value(&s.doc()?.wb.props).unwrap_or_default());
+    }
     edit(s, |cx| {
         let pr = &mut cx.wb.props;
         for (k, slot) in [

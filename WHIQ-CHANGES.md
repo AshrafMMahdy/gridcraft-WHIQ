@@ -1270,3 +1270,31 @@ listed with the desktop app only, as before.
   tool took and most ignored). Test: `overwrite_only_where_a_tool_writes`; the CLI's MCP test uses the tools of now.
 - **Item 64.3 (owner, 2026-12-10).** list_commands takes `query` (it was `search`), with `offset`, `limit`, `continue_from`, as the
   five engines now do. Test: the contract's list_commands paging and the refusal of `search`.
+
+## Item 68 (2026-12-12): Save as Web Page of a range, as Excel's "Selection"
+
+- **file.exportHtml {path, sheet?, range?}**: a range (Excel's Save as Web Page › Selection), else the sheet's used range, as one
+  table with the columns' widths (`<col>`) and each cell's font, borders, wrapping and vertical alignment, as Excel writes its page
+  — the page Word's Insert Text from File and PowerPoint's Paste take as a table. A merged area spans what of it lies in the range.
+- **Gridlines are not borders**: the web page and a copy's HTML drew a grey border round every cell; Excel's have none.
+- **Copies, their HTML, a paste's HTML and a web page are bounded by the memory budget**, said in words: a copy over 2,000,000 cells
+  was cut to its first 2,000 rows by 1,000 columns without a word (the answer named the whole range); a copy's HTML stopped at 10,000
+  cells or 4 MB, a paste read HTML up to 16 MB, a web page stopped at 100,001 rows — none of them agreed. Now a copy larger than the
+  budget is refused naming the used range, its HTML left out is said, a paste's HTML too large to read is said, and a web page larger
+  than the budget is refused with nothing written.
+- The unknown-parameter check counted a key as documented wherever its name appeared as a word in the command's parameter text:
+  `sheet.activate {"name": …}` (its text says `{sheet: index | name}`) passed and did nothing. A key now counts only where the
+  parameter list names it as a key.
+- A save that becomes the workbook's file keeps the times it wrote (created, modified) on the document: the next save gave it a new
+  creation time, and opening the file again warned that a save "would drop" both.
+- Only GridCraft's own recovered files (`.xlsx`) are listed.
+- automate.runScript read its file's size past the read-root check (the file-system guard test failed): through `io::file_len`.
+
+Review fixes (blind review, item 68):
+- A range named on another sheet (`"Two!A1:G40"`) exports that sheet's cells (it exported the active sheet's); an unknown sheet is
+  refused; `sheet` and a range on another sheet together are refused. Whole columns or rows (`"A:C"`) are the part of them that holds
+  data, as a copy takes them. Both for file.exportHtml and file.exportCsv.
+- A merged area whose first row or column is hidden is written from its first shown cell (it was left out); the answer counts the rows
+  and columns written and notes the hidden ones left out, as Excel leaves them out.
+- `file.properties {}` reads them without marking the workbook changed (a save then stamped new times).
+- `edit.paste {html}` alone pastes the HTML table's cells (it pasted our own clipboard, or "Nothing to paste.").

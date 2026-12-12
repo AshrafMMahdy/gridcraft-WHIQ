@@ -377,7 +377,8 @@ fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let input = any_param(p, "input").or_else(|| any_param(p, "value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let input =
+        any_param(p, "input").or_else(|| any_param(p, "value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
@@ -472,19 +473,31 @@ fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
             // WHIQ (item 26, B2 / B3): a row that is not a list, a cell that is an object or a list, and cells past the sheet's edge
             // are refused (they were one cell, the text of the JSON, and dropped)
             let Some(cols) = row.as_array() else {
-                return Err(bad("range.setValues", format!("row {} of `values` is not a list of cells: each row is an array, e.g. [[1, 2], [3, 4]]", ri + 1)));
+                return Err(bad(
+                    "range.setValues",
+                    format!("row {} of `values` is not a list of cells: each row is an array, e.g. [[1, 2], [3, 4]]", ri + 1),
+                ));
             };
             for (ci, v) in cols.iter().enumerate() {
                 let Some(at) = start.offset(ri as i64, ci as i64) else {
                     return Err(bad(
                         "range.setValues",
-                        format!("the values run past the sheet's last column (XFD) or row (1,048,576): row {}, cell {} from {}", ri + 1, ci + 1, start.a1()),
+                        format!(
+                            "the values run past the sheet's last column (XFD) or row (1,048,576): row {}, cell {} from {}",
+                            ri + 1,
+                            ci + 1,
+                            start.a1()
+                        ),
                     ));
                 };
                 if v.is_object() || v.is_array() {
                     return Err(bad(
                         "range.setValues",
-                        format!("the value for {} is {}: a cell takes text, a number, true / false or null", at.a1(), if v.is_object() { "an object" } else { "a list" }),
+                        format!(
+                            "the value for {} is {}: a cell takes text, a number, true / false or null",
+                            at.a1(),
+                            if v.is_object() { "an object" } else { "a list" }
+                        ),
                     ));
                 }
                 let input = json_to_input(v);
@@ -881,9 +894,20 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     } else {
         (d.wb.clone(), trim(ranges.first().copied().unwrap_or_default()), Vec::new())
     };
+    // WHIQ (item 68): a copy is bounded by this process's memory budget, refused in words past it (over 2,000,000 cells it was cut
+    // to the first 2,000 rows by 1,000 columns without a word); each cell takes at least one character of the text
+    let budget = crate::display::clipboard_budget();
+    if range.count() > budget as u64 {
+        return Err(EngineError::Other(format!(
+            "copying {} ({} cells) would take more than this process's {} MB memory budget (--max-memory-mb), so nothing was copied: copy the cells that hold data{}, or write the range to a file with file.exportCsv {{range}} (streamed)",
+            range.a1(),
+            range.count(),
+            budget >> 20,
+            sh.used_range().map(|u| format!(" (the sheet's used range is {})", u.a1())).unwrap_or_default()
+        )));
+    }
     let text = crate::display::range_text(&wb, sheet, range);
-    // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
-    // scripts get it only when they ask for it.
+    // The HTML rendering is for the host clipboard (UI), so agents and scripts get it only when they ask for it.
     let html = if any_param(p, "html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
     let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected };
     s.clipboard = Some(clip);
@@ -894,10 +918,9 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     } else if asked {
         // WHIQ (item 68): the HTML left out of a large copy is said (it was simply missing), with the way to carry the formatting
         result["note"] = json!(format!(
-            "the HTML of {} is not made for a copy this large (over {} cells or {} MB of text); `text` holds the cells — to carry their formatting to Word or PowerPoint, save the range as a web page: file.exportHtml with `range`",
+            "the HTML of {} would be larger than this process's {} MB memory budget (--max-memory-mb), so it was not made; `text` holds the cells",
             range.a1(),
-            crate::io::CLIPBOARD_HTML_MAX_CELLS,
-            crate::io::CLIPBOARD_HTML_MAX_BYTES >> 20
+            crate::display::clipboard_budget() >> 20
         ));
     }
     Ok(result)
@@ -1013,6 +1036,26 @@ fn paste(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return paste_text(s, p, text);
     }
+    // WHIQ (item 68): HTML alone (a web page's table, sent without its text) is pasted from its table's cells, as Excel pastes
+    // HTML (it went to our own clipboard, or "Nothing to paste.")
+    if str_param(p, "text").is_none()
+        && let Some(html) = str_param(p, "html")
+    {
+        let rows = crate::clip_html::table_cells(html);
+        if rows.is_empty() {
+            return Err(bad(
+                "edit.paste",
+                if html.len() > crate::display::clipboard_budget() {
+                    "the HTML is larger than this process's memory budget (--max-memory-mb), so it was not read; nothing was pasted"
+                } else {
+                    "the HTML holds no table, so nothing was pasted: send the cells as `text` (tab-separated)"
+                },
+            ));
+        }
+        let field = |t: &str| if t.contains(['\t', '\n', '\r', '"']) { format!("\"{}\"", t.replace('"', "\"\"")) } else { t.to_string() };
+        let text = rows.iter().map(|r| r.iter().map(|c| field(&c.text)).collect::<Vec<_>>().join("\t")).collect::<Vec<_>>().join("\n");
+        return paste_text(s, p, &text);
+    }
     if s.clipboard.is_none() {
         return Err(EngineError::Other("Nothing to paste.".into()));
     }
@@ -1055,11 +1098,10 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     })?;
     let mut out = json!({"rows": h, "cols": w});
     // WHIQ (item 68): HTML too large to read is said (the numbers it records were not taken, without a word)
-    if let Some(big) = str_param(p, "html").filter(|t| t.len() > crate::clip_html::MAX_HTML) {
+    if str_param(p, "html").is_some_and(|t| t.len() > crate::display::clipboard_budget()) {
         out["note"] = json!(format!(
-            "the clipboard's HTML is {} MB, over the {} MB paste reads, so the cells were read from the text alone",
-            big.len() >> 20,
-            crate::clip_html::MAX_HTML >> 20
+            "the clipboard's HTML is larger than this process's {} MB memory budget (--max-memory-mb), so the cells were read from the text alone",
+            crate::display::clipboard_budget() >> 20
         ));
     }
     Ok(out)
@@ -1904,7 +1946,10 @@ mod tests {
         assert_eq!(len(&get(&mut s, "G1")), 20_000);
         // a cell a file brought in longer than Excel holds is read whole, and Text to Columns refuses a part too long for a cell
         let long = format!("{},b", "w".repeat(40_000));
-        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().set_cell(CellRef::parse("H1").unwrap(), Cell::value(Value::text(long.as_str())));
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb)
+            .sheet_mut(0)
+            .unwrap()
+            .set_cell(CellRef::parse("H1").unwrap(), Cell::value(Value::text(long.as_str())));
         assert_eq!(len(&get(&mut s, "H1")), 40_002);
         let e = s.execute("data.textToColumns", json!({"range": "H1", "delimiters": [","], "destination": "I1"})).unwrap_err().to_string();
         assert!(e.contains("I1 is 40,000 characters long"), "{e}");

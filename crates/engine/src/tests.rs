@@ -523,11 +523,14 @@ fn rich_clipboard_clips_merges_and_skips_hidden_rows() {
 }
 
 #[test]
-fn rich_clipboard_omits_html_for_large_ranges_without_truncating_text() {
+fn rich_clipboard_carries_large_ranges_whole() {
+    // WHIQ (item 68): no 10,000-cell cap on the HTML; the memory budget bounds it (tests/clipboard_budget.rs)
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A10001", "input": "last cell"})).unwrap();
     let copied = s.execute("edit.copy", json!({"range": "A1:A10001", "html": true})).unwrap();
-    assert!(copied.get("html").is_none(), "oversized HTML must be omitted, not partially copied");
+    let html = copied["html"].as_str().expect("the HTML of the whole range");
+    assert_eq!(html.matches("<tr>").count(), 10_001);
+    assert!(html.contains("last cell"));
     let text = copied["text"].as_str().unwrap();
     assert_eq!(text.lines().count(), 10_001);
     assert!(text.ends_with("last cell\n"));
@@ -536,13 +539,14 @@ fn rich_clipboard_omits_html_for_large_ranges_without_truncating_text() {
 }
 
 #[test]
-fn rich_clipboard_omits_html_when_escaping_exceeds_byte_budget() {
+fn rich_clipboard_escapes_long_values_whole() {
     let mut s = s();
-    // (31 cells of 32,767 "&", a cell's most: 5 MB once escaped, over the 4 MB budget)
+    // (31 cells of 32,767 "&", a cell's most: 5 MB once escaped, which the old 4 MB cap left out; the memory budget bounds it now)
     let text = "&".repeat(32_767);
     s.execute("range.setValues", json!({"range": "A1", "values": [vec![text; 31]]})).unwrap();
     let copied = s.execute("edit.copy", json!({"range": "A1:AE1", "html": true})).unwrap();
-    assert!(copied.get("html").is_none(), "an oversized escaped value must not produce partial HTML");
+    let html = copied["html"].as_str().expect("the whole HTML");
+    assert_eq!(html.matches("&amp;").count(), 31 * 32_767);
     assert_eq!(copied["text"].as_str().unwrap().len(), 31 * 32_767 + 30 + 1);
     assert!(copied["text"].as_str().unwrap().ends_with("&\n"));
 }
@@ -3458,11 +3462,16 @@ fn a_script_runs_from_a_file_and_is_not_kept_in_the_workbook() {
     let dir = std::env::temp_dir().join(format!("gc-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("audit.script.json");
-    std::fs::write(&file, serde_json::to_vec(&json!([
-        {"command": "cell.set", "params": {"cell": "A1", "input": "Objective"}},
-        {"command": "cell.set", "params": {"cell": "B1", "input": 40}},
-        {"command": "cell.set", "params": {"cell": "B2", "input": "=B1*2"}}
-    ])).unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        serde_json::to_vec(&json!([
+            {"command": "cell.set", "params": {"cell": "A1", "input": "Objective"}},
+            {"command": "cell.set", "params": {"cell": "B1", "input": 40}},
+            {"command": "cell.set", "params": {"cell": "B2", "input": "=B1*2"}}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
     let mut s = s();
     let r = s.execute("automate.runScript", json!({"path": file.to_str().unwrap()})).unwrap();
     assert_eq!(r["ran"], json!(3));
@@ -3482,10 +3491,15 @@ fn a_script_runs_from_a_file_and_is_not_kept_in_the_workbook() {
     let e = s.execute("automate.runScript", json!({"path": file.to_str().unwrap()})).unwrap_err().to_string();
     assert!(e.contains("step 1 has no `command`"), "{e}");
     // a failing step names itself, and nothing of the script stays
-    std::fs::write(&file, serde_json::to_vec(&json!([
-        {"command": "cell.set", "params": {"cell": "C1", "input": "half"}},
-        {"command": "cell.set", "params": {"cell": "not a cell!!", "input": "x"}}
-    ])).unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        serde_json::to_vec(&json!([
+            {"command": "cell.set", "params": {"cell": "C1", "input": "half"}},
+            {"command": "cell.set", "params": {"cell": "not a cell!!", "input": "x"}}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
     let e = s.execute("automate.runScript", json!({"path": file.to_str().unwrap()})).unwrap_err().to_string();
     assert!(e.contains("step 2 (cell.set) failed") && e.contains("nothing of the script was kept"), "{e}");
     assert_eq!(v(&s, "C1"), Value::Empty);
@@ -3533,7 +3547,6 @@ fn a_command_that_fails_half_way_leaves_the_workbook_as_it_was() {
     assert!(s.execute("cell.set", json!({"cell": "not a cell!!", "input": "x"})).is_err());
     assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &wb));
 }
-
 
 /// WHIQ (item 29.8.3): a chart from columns apart, as Excel makes one from a selection of several areas: the first area the
 /// categories, each other a series; areas one under another are rows; a series across areas apart is a union reference;
@@ -3610,12 +3623,12 @@ fn a_chart_from_areas_apart_is_made_as_excel_makes_it() {
     assert!(e.contains("different sheets"), "{e}");
 }
 
-
 // WHIQ (item 68): Save as Web Page of a range, as Excel's "Selection", the door to Word and PowerPoint
 #[test]
 fn a_range_saved_as_a_web_page_carries_its_widths_and_formatting() {
     let mut s = s();
-    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["Activity", "Name", "Float"], ["A1", "Raft", -35], ["A2", "Walls", 12]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["Activity", "Name", "Float"], ["A1", "Raft", -35], ["A2", "Walls", 12]]}))
+        .unwrap();
     s.execute("home.bold", json!({"range": "A1:C1"})).unwrap();
     s.execute("home.borders", json!({"range": "A2:C2", "preset": "bottom"})).unwrap();
     s.execute("home.columnWidth", json!({"cols": "B:B", "width": 120})).unwrap();
@@ -3627,7 +3640,8 @@ fn a_range_saved_as_a_web_page_carries_its_widths_and_formatting() {
     assert_eq!((r["range"].as_str(), r["rows"].as_u64(), r["columns"].as_u64()), (Some("A1:C3"), Some(3), Some(3)), "{r}");
     let html = std::fs::read_to_string(&out).unwrap();
     // one <col> per column, the widened one wider
-    let cols: Vec<f64> = html.match_indices("<col style=\"width:").map(|(i, m)| html[i + m.len()..].split("pt").next().unwrap().parse().unwrap()).collect();
+    let cols: Vec<f64> =
+        html.match_indices("<col style=\"width:").map(|(i, m)| html[i + m.len()..].split("pt").next().unwrap().parse().unwrap()).collect();
     assert_eq!(cols.len(), 3, "{html}");
     assert!(cols[1] > cols[0], "{cols:?}");
     // the cells' own borders, never the gridlines
@@ -3657,13 +3671,82 @@ fn a_parameter_named_only_in_a_values_description_is_refused() {
 }
 
 #[test]
-fn a_large_copys_html_left_out_is_said() {
+fn a_large_copy_carries_its_html() {
+    // WHIQ (item 68, review): a copy's HTML is bounded by the memory budget, not 10,000 cells (tests/clipboard_budget.rs has the
+    // budget reached); gridlines are not borders
     let mut s = s();
+    s.execute("cell.set", json!({"cell": "Z500", "input": "end"})).unwrap();
     let r = s.execute("edit.copy", json!({"range": "A1:Z500", "html": true})).unwrap();
-    assert!(r.get("html").is_none());
-    assert!(r["note"].as_str().is_some_and(|n| n.contains("file.exportHtml with `range`")), "{r}");
+    assert!(r["html"].as_str().is_some_and(|h| h.contains(">end<")), "{}", r.get("note").unwrap_or(&serde_json::Value::Null));
     let r = s.execute("edit.copy", json!({"range": "A1:B2", "html": true})).unwrap();
     assert!(r["html"].as_str().is_some_and(|h| !h.contains("#d4d4d4")), "{r}");
+}
+
+#[test]
+fn a_web_page_is_the_sheet_the_range_names_with_what_is_shown() {
+    // WHIQ (item 68, review): "Two!A1:B2" exported the active sheet's cells; whole columns wrote every row of the sheet; a merge
+    // whose first row is hidden was left out; reading the properties marked the workbook changed
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "one"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("range.setValues", json!({"sheet": "Two", "range": "A1:B3", "values": [["top", ""], ["merged", ""], ["x", "y"]]})).unwrap();
+    s.execute("home.mergeCells", json!({"sheet": "Two", "range": "A1:B2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("gc-web-sheet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("two.html");
+    let r = s.execute("file.exportHtml", json!({"path": out.to_str().unwrap(), "range": "Two!A:B"})).unwrap();
+    assert_eq!((r["sheet"].as_str(), r["range"].as_str()), (Some("Two"), Some("A1:B3")), "whole columns are the part holding data: {r}");
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(html.contains(">top<") && !html.contains(">one<"), "{html}");
+    // the merge's first row hidden: its text still comes, spanning the row shown
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "1:1"})).unwrap();
+    let r = s.execute("file.exportHtml", json!({"path": out.to_str().unwrap(), "range": "A1:B3"})).unwrap();
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(html.contains("rowspan=\"1\" colspan=\"2\">top<"), "{html}");
+    assert_eq!(r["rows"].as_u64(), Some(2), "{r}");
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("1 hidden rows")), "{r}");
+    // a sheet that is not there, or two that disagree, are refused in words
+    let e = s.execute("file.exportHtml", json!({"path": out.to_str().unwrap(), "range": "Nope!A1:B2"})).unwrap_err().to_string();
+    assert!(e.contains("no sheet named `Nope`"), "{e}");
+    let e = s
+        .execute("file.exportCsv", json!({"path": dir.join("x.csv").to_str().unwrap(), "sheet": "Sheet1", "range": "Two!A1:B2"}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("name different sheets"), "{e}");
+    // the CSV of a range on another sheet is that sheet's
+    let csv = dir.join("two.csv");
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("file.exportCsv", json!({"path": csv.to_str().unwrap(), "range": "Two!A3:B3"})).unwrap();
+    assert_eq!(std::fs::read_to_string(&csv).unwrap().trim(), "x,y");
+    // reading the properties changes nothing
+    let path = dir.join("book.xlsx");
+    s.execute("file.saveAs", json!({"path": path.to_str().unwrap()})).unwrap();
+    s.execute("file.properties", json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    s.execute("file.properties", json!({"title": "Rates"})).unwrap();
+    assert!(s.doc().unwrap().is_dirty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn html_alone_pastes_its_tables_cells() {
+    // WHIQ (item 68, review): a web page's table sent without its text pasted our own clipboard, or "Nothing to paste."
+    let mut s = s();
+    s.execute(
+        "edit.paste",
+        json!({"at": "B2", "html": "<table><tr><td>Rate</td><td x:num=\"1200.5\">1,200.50</td></tr><tr><td>a\tb</td></tr></table>"}),
+    )
+    .unwrap();
+    let get = |s: &mut Session, c: &str| s.execute("cell.get", json!({"cell": c})).unwrap()["value"].clone();
+    assert_eq!(get(&mut s, "B2"), json!("Rate"));
+    assert_eq!(get(&mut s, "C2"), json!(1200.5));
+    // a tab inside a cell stays in that cell
+    assert!(get(&mut s, "B3").as_str().is_some_and(|t| t.starts_with('a') && t.ends_with('b')), "{}", get(&mut s, "B3"));
+    assert_eq!(get(&mut s, "C3"), serde_json::Value::Null);
+    let e = s.execute("edit.paste", json!({"html": "<p>no table</p>"})).unwrap_err().to_string();
+    assert!(e.contains("holds no table"), "{e}");
 }
 
 #[test]

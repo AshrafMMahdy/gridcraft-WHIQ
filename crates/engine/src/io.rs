@@ -156,7 +156,8 @@ fn open_plain(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
     }
     // Text named `.xlsx` is read as text.
     if sniffed == gridcraft_xlsx::Format::Xlsx || (kind == Some(FileKind::Xlsx) && sniffed != gridcraft_xlsx::Format::Csv) {
-        let (wb, report) = gridcraft_xlsx::read_xlsx_with(bytes, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
+        let (wb, report) =
+            gridcraft_xlsx::read_xlsx_with(bytes, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
         return Ok((wb, report.warnings));
     }
     match kind {
@@ -246,7 +247,8 @@ fn save_bytes_unchecked(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec
     match kind {
         // The extension picks the package kind; only the macro-enabled kinds (.xlsm, .xltm) carry
         // the VBA project, so any other name saves without it, as Excel does.
-        FileKind::Xlsx => gridcraft_xlsx::write_xlsx_with(wb, gridcraft_xlsx::XlsxKind::from_path(path), XLSX_FUNCTIONS).map_err(|e| EngineError::Other(e.to_string())),
+        FileKind::Xlsx => gridcraft_xlsx::write_xlsx_with(wb, gridcraft_xlsx::XlsxKind::from_path(path), XLSX_FUNCTIONS)
+            .map_err(|e| EngineError::Other(e.to_string())),
         FileKind::Xls => {
             Err(EngineError::Other("Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
@@ -527,14 +529,11 @@ fn html_cell_css(wb: &Workbook, sh: &Sheet, c: CellRef) -> String {
     css
 }
 
-pub(crate) const CLIPBOARD_HTML_MAX_BYTES: usize = 4 * 1024 * 1024;
-pub(crate) const CLIPBOARD_HTML_MAX_CELLS: u64 = 10_000;
-
 /// An HTML fragment for the same range as `plain_text`, previously produced by
-/// `display::range_text`. Large copies keep plain text only; never return a partial table.
+/// `display::range_text`. `None` when it would be larger than this process's memory budget
+/// ([`crate::display::clipboard_budget`]; the copy says so); never a partial table.
 pub(crate) fn range_html(wb: &Workbook, sheet: usize, r: RangeRef, plain_text: &str) -> Option<String> {
-    let r = crate::display::clipboard_range(r);
-    if r.count() > CLIPBOARD_HTML_MAX_CELLS || plain_text.len() > CLIPBOARD_HTML_MAX_BYTES {
+    if plain_text.len() > crate::display::clipboard_budget() {
         return None;
     }
     let sh = wb.sheet(sheet)?;
@@ -593,16 +592,13 @@ struct ClipboardHtml(String);
 
 impl std::fmt::Write for ClipboardHtml {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        if s.len() > CLIPBOARD_HTML_MAX_BYTES.saturating_sub(self.0.len()) {
+        if s.len() > crate::display::clipboard_budget().saturating_sub(self.0.len()) {
             return Err(std::fmt::Error);
         }
         self.0.push_str(s);
         Ok(())
     }
 }
-
-/// Most rows Save as Web Page writes. A sheet whose used range is taller fails instead of losing cells.
-const HTML_EXPORT_MAX_ROWS: u32 = 100_001;
 
 /// A sheet as a standalone HTML table (Save as Web Page).
 pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
@@ -623,38 +619,32 @@ pub fn to_html_range(wb: &Workbook, sheet: usize, range: Option<RangeRef>) -> Re
         gridcraft_model::DEFAULT_FONT_SIZE
     );
     if let Some(r) = range.or_else(|| sh.used_range()) {
+        let shown_col = |col: u32| sh.col_width(col) > 0.0;
         // the columns' widths (pixels at 96 per inch, written in points)
-        for col in r.start.col..=r.end.col {
-            let w = sh.col_width(col);
-            if w > 0.0 {
-                let _ = write!(out, "<col style=\"width:{}pt\">", (w * 0.75 * 100.0).round() / 100.0);
-            }
+        for col in (r.start.col..=r.end.col).filter(|c| shown_col(*c)) {
+            let _ = write!(out, "<col style=\"width:{}pt\">", (sh.col_width(col) * 0.75 * 100.0).round() / 100.0);
         }
-        if r.height() > HTML_EXPORT_MAX_ROWS {
-            return Err(EngineError::Other(format!(
-                "the sheet is too tall for a web page ({} rows, at most {HTML_EXPORT_MAX_ROWS}). Save as .xlsx or CSV instead.",
-                r.height()
-            )));
-        }
+        // WHIQ (item 68): bounded by this process's memory budget, said when reached (it was 100,001 rows, unagreed)
+        let budget = crate::display::clipboard_budget();
         for row in r.start.row..=r.end.row {
             if sh.is_row_hidden(row) {
                 continue;
             }
             out.push_str("<tr>");
-            for col in r.start.col..=r.end.col {
+            for col in (r.start.col..=r.end.col).filter(|c| shown_col(*c)) {
                 let c = CellRef::new(row, col);
-                if sh.col_width(col) <= 0.0 {
-                    continue;
-                }
-                // a merged area spans what of it lies in the range, its text in the first cell there
+                // a merged area spans what of it is shown in the range, its text in the first shown cell there (a hidden first row
+                // or column left the whole area out)
                 let merged = sh.merges.iter().find(|m| m.contains(c)).and_then(|m| m.intersection(&r).map(|v| (*m, v)));
                 let span = match merged {
-                    Some((_, v)) if v.start != c => continue,
                     Some((_, v)) => {
-                        // its rows and columns shown (a hidden one is not written)
-                        let rows = (v.start.row..=v.end.row).filter(|rr| !sh.is_row_hidden(*rr)).count();
-                        let cols = (v.start.col..=v.end.col).filter(|cc| sh.col_width(*cc) > 0.0).count();
-                        format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
+                        let rows = (v.start.row..=v.end.row).filter(|rr| !sh.is_row_hidden(*rr));
+                        let cols = (v.start.col..=v.end.col).filter(|cc| shown_col(*cc));
+                        let first = (rows.clone().next(), cols.clone().next());
+                        if first != (Some(row), Some(col)) {
+                            continue;
+                        }
+                        format!(" rowspan=\"{}\" colspan=\"{}\"", rows.count(), cols.count())
                     }
                     None => String::new(),
                 };
@@ -663,6 +653,13 @@ pub fn to_html_range(wb: &Workbook, sheet: usize, range: Option<RangeRef>) -> Re
                 let _ = write!(out, "<td style=\"{css}\"{span}>{}</td>", esc(&crate::display::cell_text(wb, sh, at)));
             }
             out.push_str("</tr>");
+            if out.len() > budget {
+                return Err(EngineError::Other(format!(
+                    "the web page of {} would be larger than this process's {} MB memory budget (--max-memory-mb), so nothing was written: export a smaller range, save as .xlsx, or export the cells with file.exportCsv (streamed)",
+                    r.a1(),
+                    budget >> 20
+                )));
+            }
         }
     }
     out.push_str("</table></body></html>");
@@ -724,7 +721,8 @@ pub fn open_xlsx_file(path: &str) -> Result<Option<(Workbook, Vec<String>)>> {
         return Ok(None);
     }
     let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
-    let (mut wb, report) = gridcraft_xlsx::read_xlsx_file_with(file, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
+    let (mut wb, report) =
+        gridcraft_xlsx::read_xlsx_file_with(file, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
     fit_imported_rows(&mut wb);
     Ok(Some((wb, report.warnings)))
 }
@@ -975,17 +973,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn html_export_fails_instead_of_dropping_cells_past_the_row_limit() {
+    fn html_export_writes_every_row() {
+        // WHIQ (item 68): no 100,001-row cap; the memory budget bounds a web page (tests/clipboard_budget.rs)
         let mut wb = Workbook::new();
         let sh = wb.sheet_mut(0).unwrap();
         sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::text("near"));
         sh.set_value(CellRef::new(149_999, 0), gridcraft_core::Value::text("far"));
-        assert!(save_bytes(&wb, "book.html").is_err());
-        let sh = wb.sheet_mut(0).unwrap();
-        sh.remove_cell(CellRef::new(149_999, 0));
-        sh.set_value(CellRef::new(100_000, 0), gridcraft_core::Value::text("far"));
         let html = String::from_utf8(save_bytes(&wb, "book.html").unwrap()).unwrap();
         assert!(html.contains(">near</td>") && html.contains(">far</td>"));
+        assert_eq!(html.matches("<tr>").count(), 150_000);
     }
 
     #[test]
