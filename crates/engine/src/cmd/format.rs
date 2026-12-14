@@ -649,6 +649,7 @@ fn merge(s: &mut Session, p: &Json, how: &str) -> Result<Json> {
             }
         }
         // Spills over the areas, and blocked ones that could reach them, are evaluated again.
+        let mut fit = Vec::new();
         let sh = cx.sheet_mut(sheet)?;
         for a in &areas {
             touched.extend(sh.spill_ranges.iter().filter(|(_, r)| r.intersects(a)).map(|(anchor, _)| (sheet, *anchor)));
@@ -658,7 +659,11 @@ fn merge(s: &mut Session, p: &Json, how: &str) -> Result<Json> {
                 .iter_range(reach)
                 .filter(|(_, x)| x.formula.is_some() && x.value == gridcraft_core::Value::Error(gridcraft_core::CellError::Spill));
             touched.extend(blocked.map(|(c, _)| (sheet, c)));
+            // WHIQ (item 78): the rows a merge covers, or covered, are fitted again (a merged cell takes no part in AutoFit): text
+            // wrapped before the merge kept its row as tall as its first column alone needed
+            fit.extend(sh.cells.iter_range(*a).map(|(c, _)| (sheet, c.row)));
         }
+        cx.fit_rows.extend(fit);
         cx.changed.extend(touched);
         Ok(())
     })?;

@@ -3766,3 +3766,145 @@ fn a_save_keeps_its_times_on_the_document() {
     assert_eq!(s.doc().unwrap().wb.props.created, created, "the creation time is kept");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// WHIQ (item 78): Paste takes `path`, a file holding what would be on the clipboard (as DeckCraft's Paste), and an unknown or
+// wrongly-typed parameter is named even when the command fails
+#[test]
+fn paste_takes_a_file_and_names_what_it_does_not_read() {
+    let mut s = s();
+    let dir = std::env::temp_dir().join(format!("gc-paste-path-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let web = dir.join("t.html");
+    std::fs::write(&web, "<table><tr><td>Item</td><td>Qty</td></tr><tr><td>Rebar</td><td x:num=\"1250.5\">1,250.50</td></tr></table>").unwrap();
+    let r = s.execute_headless_all_read("edit.paste", json!({"path": web.to_str().unwrap(), "at": "B2"})).unwrap();
+    assert_eq!((r["rows"].as_u64(), r["cols"].as_u64()), (Some(2), Some(2)), "{r}");
+    let sh = s.doc().unwrap().wb.active().unwrap().clone();
+    assert_eq!(sh.value(CellRef::parse("B3").unwrap()), Value::text("Rebar"));
+    assert_eq!(sh.value(CellRef::parse("C3").unwrap()), Value::number(1250.5));
+    // a tab-separated text file
+    let txt = dir.join("t.txt");
+    std::fs::write(&txt, "a\tb\n1\t2\n").unwrap();
+    s.execute_headless_all_read("edit.paste", json!({"path": txt.to_str().unwrap(), "at": "E1"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("F2").unwrap()), Value::number(2.0));
+    // a CSV, a workbook: refused naming the door that takes them; path and text together: refused
+    let csv = dir.join("t.csv");
+    std::fs::write(&csv, "a,b\n").unwrap();
+    let e = s.execute_headless_all_read("edit.paste", json!({"path": csv.to_str().unwrap()})).unwrap_err().to_string();
+    assert!(e.contains("data.fromTextCsv"), "{e}");
+    let e = s.execute_headless_all_read("edit.paste", json!({"path": "book.xlsx"})).unwrap_err().to_string();
+    assert!(e.contains("a workbook: open it"), "{e}");
+    let e = s.execute_headless_all_read("edit.paste", json!({"path": txt.to_str().unwrap(), "text": "x"})).unwrap_err().to_string();
+    assert!(e.contains("not both"), "{e}");
+    // an unknown parameter on a paste that fails: named, with the command's own answer after it
+    s.execute("edit.clearClipboard", json!({})).ok();
+    let e = s.execute_headless_all_read("edit.paste", json!({"file": "x.html"})).unwrap_err().to_string();
+    assert!(e.contains("`file` is not read by `edit.paste`") && e.contains("Nothing to paste"), "{e}");
+    // a parameter of the wrong type on a paste that fails: named
+    let e = s.execute_headless_all_read("edit.paste", json!({"path": 5})).unwrap_err().to_string();
+    assert!(e.contains("path") && e.contains("text") && e.contains("Nothing to paste"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// WHIQ (item 78): From Text/CSV keeps the formats the CSV reader gives (an ISO date came in as its serial in General)
+#[test]
+fn from_text_csv_keeps_dates_and_times() {
+    let mut s = s();
+    let csv = "Date,Qty,Time\n2027-05-02,3,13:30\n2027-05-03,4,7:05\n";
+    s.execute("data.fromTextCsv", json!({"text": csv})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let a2 = CellRef::parse("A2").unwrap();
+    assert_eq!(sh.value(a2), Value::number(46509.0));
+    let shown = crate::display::cell_text(&d.wb, sh, a2);
+    assert_eq!(shown, "2027-05-02", "the date shows as `open` shows it");
+    let c2 = crate::display::cell_text(&d.wb, sh, CellRef::parse("C2").unwrap());
+    assert_eq!(c2, "13:30");
+    let b2 = crate::display::cell_text(&d.wb, sh, CellRef::parse("B2").unwrap());
+    assert_eq!(b2, "3");
+}
+
+// WHIQ (item 78): a merged, wrapped title does not set its row's height (Excel's AutoFit leaves merged cells out); it was
+// measured in its first column alone and the row saved 270 pt high
+#[test]
+fn a_merged_wrapped_title_keeps_its_row_height() {
+    let title = "BILL No. 3 - SUBSTRUCTURE AND REINFORCED CONCRETE WORKS TO THE NEW PUMP HOUSE, INCLUDING EXCAVATION AND BACKFILL";
+    for merge_first in [false, true] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A1", "input": title})).unwrap();
+        if merge_first {
+            s.execute("home.mergeCells", json!({"range": "A1:F1"})).unwrap();
+            s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+        } else {
+            s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+            s.execute("home.mergeCells", json!({"range": "A1:F1"})).unwrap();
+        }
+        let sh = s.doc().unwrap().wb.active().unwrap().clone();
+        assert_eq!(sh.rows.get(&0).and_then(|r| r.size), None, "merge first: {merge_first}");
+        // the same text wrapped in one cell, not merged, still grows its row
+        s.execute("cell.set", json!({"cell": "A3", "input": title})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A3", "on": true})).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap().clone();
+        assert!(sh.rows.get(&2).and_then(|r| r.size).is_some_and(|h| h > 40.0), "merge first: {merge_first}");
+    }
+}
+
+// WHIQ (item 78): Format Painter names its source, takes a sheet-qualified target, refuses one that is not a range, and says what
+// it did (each step answered null; "Sheet1!C1" was taken as a new pick-up)
+#[test]
+fn format_painter_says_what_it_did() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    let bold = |s: &Session, sheet: usize, a: &str| {
+        let wb = &s.doc().unwrap().wb;
+        let sh = wb.sheet(sheet).unwrap();
+        wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).font.bold
+    };
+    // one call: pick up `range`, paste onto `apply`
+    let r = s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "B1:B3"})).unwrap();
+    assert_eq!(r["from"], "Sheet1!A1", "{r}");
+    assert_eq!(r["applied"], "Sheet1!B1:B3", "{r}");
+    assert!(bold(&s, 0, "B3"));
+    // two calls, the selection picked up
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    let r = s.execute_headless_all_read("edit.formatPainter", json!({})).unwrap();
+    assert_eq!(r["picked_up"], "Sheet1!A1", "{r}");
+    // a target naming its sheet
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let r = s.execute_headless_all_read("edit.formatPainter", json!({"apply": "Two!C1"})).unwrap();
+    assert_eq!(r["applied"], "Two!C1", "{r}");
+    assert!(bold(&s, 1, "C1"));
+    assert!(!bold(&s, 0, "C1"));
+    // not sticky: nothing left to paste
+    let e = s.execute_headless_all_read("edit.formatPainter", json!({"apply": "D1"})).unwrap_err().to_string();
+    assert!(e.contains("nothing was picked up"), "{e}");
+    // a target that is not a range is refused, not taken as a pick-up
+    let e = s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "here"})).unwrap_err().to_string();
+    assert!(e.contains("`apply` is not a range"), "{e}");
+    let e = s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "Nope!A1"})).unwrap_err().to_string();
+    assert!(e.contains("no sheet named `Nope`"), "{e}");
+}
+
+// WHIQ (item 78): opening a CSV enters its "=" fields as formulas, as Excel does, and says so; one that does not read stays text
+#[test]
+fn a_csv_opens_with_its_formulas() {
+    let dir = std::env::temp_dir().join(format!("gc-csv-formulas-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("f.csv");
+    std::fs::write(&f, "a,b,c\n1,2,=A2+B2\n3,4,\"=SUM(A2:A3)\"\n5,6,=bad(\n").unwrap();
+    let mut s = Session::new();
+    let r = s.execute("file.open", json!({"path": f.to_str().unwrap()})).unwrap();
+    let notes = r.to_string();
+    assert!(notes.contains("2 field(s) starting with \\\"=\\\" were entered as formulas"), "{notes}");
+    assert!(notes.contains("1 field(s) starting with \\\"=\\\" do not read as formulas"), "{notes}");
+    let sh = s.doc().unwrap().wb.active().unwrap().clone();
+    assert_eq!(sh.value(CellRef::parse("C2").unwrap()), Value::number(3.0));
+    assert_eq!(sh.value(CellRef::parse("C3").unwrap()), Value::number(4.0));
+    assert_eq!(sh.value(CellRef::parse("C4").unwrap()), Value::text("=bad("));
+    // From Text/CSV takes the same file: its formulas are typed in, as before
+    s.execute("data.fromTextCsv", json!({"path": f.to_str().unwrap()})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap().clone();
+    assert_eq!(sh.cell(CellRef::parse("C2").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone()), Some("A2+B2".into()));
+    let _ = std::fs::remove_dir_all(&dir);
+}

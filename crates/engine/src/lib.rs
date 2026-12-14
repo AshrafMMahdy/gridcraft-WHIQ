@@ -549,18 +549,28 @@ impl Session {
             .map(|o| o.iter().filter(|(k, v)| !v.is_null() && !documented(k)).map(|(k, _)| k.clone()).collect())
             .unwrap_or_default();
         let before = self.mark();
-        let r = self.execute_headless(id, params)?;
+        // WHIQ (item 78): a command that failed is checked too, and the unknown parameter named first, with the command's own
+        // answer after it: edit.paste {path} answered only "Nothing to paste." and `path` was never named
+        let r = self.execute_headless(id, params);
         let unread = cmd::unread(&keys);
         if unread.is_empty() {
-            return Ok(r);
+            return r;
         }
         if let Some(m) = before {
             self.rollback_to(m);
         }
         let list = unread.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+        let also = match &r {
+            Err(EngineError::BadParams { msg, .. }) => format!(" (the command also answered: {msg})"),
+            Err(e) => format!(" (the command also answered: {e})"),
+            Ok(_) => String::new(),
+        };
         Err(EngineError::BadParams {
             cmd: id.to_string(),
-            msg: format!("{list} {} not read by `{id}` (unknown or misspelt; list_commands gives its parameters); nothing was changed", if unread.len() == 1 { "is" } else { "are" }),
+            msg: format!(
+                "{list} {} not read by `{id}` (unknown or misspelt; list_commands gives its parameters); nothing was changed{also}",
+                if unread.len() == 1 { "is" } else { "are" }
+            ),
         })
     }
 
@@ -571,12 +581,19 @@ impl Session {
         // WHIQ (item 26, fault B54): a parameter the command could only read as absent, because of its type, refuses the call and
         // leaves the workbook as it was (it ran with the default instead, without a word)
         let wrong = cmd::misreads();
-        if r.is_ok() && !wrong.is_empty() {
+        // WHIQ (item 78): on a failed command too, the parameter of the wrong type named first: it was read as absent, which is
+        // likely why the command failed (edit.paste {path: 5} answered only "Nothing to paste.")
+        if !wrong.is_empty() {
             let _ = self.take_ui_requests();
             if let Some(m) = before {
                 self.rollback_to(m);
             }
-            return Err(EngineError::BadParams { cmd: id.to_string(), msg: format!("{}; nothing was changed", wrong.join("; ")) });
+            let also = match &r {
+                Err(EngineError::BadParams { msg, .. }) => format!(" (the command also answered: {msg})"),
+                Err(e) => format!(" (the command also answered: {e})"),
+                Ok(_) => String::new(),
+            };
+            return Err(EngineError::BadParams { cmd: id.to_string(), msg: format!("{}; nothing was changed{also}", wrong.join("; ")) });
         }
         let requests = self.take_ui_requests();
         let asked_for_file = requests.iter().any(|q| matches!(q, UiRequest::Dialog(name, _) if name == "open" || name == "saveAs"));

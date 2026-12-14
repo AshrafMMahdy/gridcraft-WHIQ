@@ -1298,3 +1298,26 @@ Review fixes (blind review, item 68):
   and columns written and notes the hidden ones left out, as Excel leaves them out.
 - `file.properties {}` reads them without marking the workbook changed (a save then stamped new times).
 - `edit.paste {html}` alone pastes the HTML table's cells (it pasted our own clipboard, or "Nothing to paste.").
+
+## Item 78 (2026-12-14): faults the platform's test agents found
+
+- `edit.paste {path}`: a file holding what would be on the clipboard (a web page, or tab-separated .txt / .tsv), as DeckCraft's Paste takes
+  it (the engines share no clipboard, so a file carries it). A CSV, a workbook, a document, JSON or a picture is refused naming the door
+  that takes it. `path` was not a parameter, and the refusal said only "Nothing to paste.".
+- A parameter a command does not read, or one of the wrong type, is named even when the command fails, with the command's own answer
+  after it (both were checked only on a command that succeeded).
+- `data.fromTextCsv` keeps the number formats the CSV reader gives (dates, times, percentages), as `open` keeps them: an ISO date came in as
+  its serial in General.
+- Opening a CSV enters a field that starts with "=" and reads as a formula as a formula, as Excel does, and the answer says how many; one
+  that does not read stays text, said too (they were kept as text without a word).
+- Row AutoFit leaves merged cells out, as Excel's AutoFit does, and a merge fits its rows again: a wrapped title merged across a row was
+  measured in its first column alone and saved 270 pt high.
+- `edit.formatPainter` names its source (`range`) and pastes in one call with `apply`; a target may name its sheet; a target that is not a
+  range is refused in words (it was taken as a new pick-up); each step says what it did (`picked_up`, `from` / `applied`), where both
+  answered null. A paste over 2,000,000 cells is refused in words (it was cut there without a word; the number is item 76's to settle).
+- `render` of a range takes `max_pixels` (the merged tool listed it, and a range with it was refused).
+- A batch names a failed, cancelled or warned operation by its index, as `results` and `failed_at` give it (`commands[8]`); it said
+  "operation 9" for result 8.
+- A save over an existing file says the rename once: `previous_files_renamed` and one `notice` (a warning said it a third time).
+- `open` and `save` keep a relative path's place in the read or write root on the workbook and name it so (the answer named it under the
+  process's working folder, where no such file is). Opening an HTML file is refused naming `edit.paste {path}`.

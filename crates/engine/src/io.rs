@@ -183,7 +183,9 @@ fn open_plain(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
         }
         // (item 26, B19: text is read as delimited text, and one that is not named .csv says so; anything else that is not a kind
         // GridCraft reads is refused — it was read as CSV, its bytes parsed as values)
-        Some(FileKind::Html) => Err(EngineError::Other(format!("GridCraft saves HTML but does not open it: '{name}' can't be opened"))),
+        Some(FileKind::Html) => Err(EngineError::Other(format!(
+            "GridCraft saves HTML but does not open it: '{name}' can't be opened; paste its table into a workbook with edit.paste {{path}}"
+        ))),
         _ if sniffed == gridcraft_xlsx::Format::Csv => {
             let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, ..Default::default() };
             let (mut wb, mut notes) = gridcraft_xlsx::read_csv_noted(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;

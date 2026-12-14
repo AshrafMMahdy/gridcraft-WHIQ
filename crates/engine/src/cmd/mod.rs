@@ -637,7 +637,13 @@ pub fn auto_row_height(wb: &mut Workbook, si: usize, row: u32) {
     }
     let default = sh.default_row_height;
     // Fast path: rows of default-size, unwrapped, single-line content keep the default height.
-    let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
+    // WHIQ (item 78): a merged cell takes no part, as in Excel (AutoFit leaves merged cells out): a wrapped title merged across a
+    // row's columns was measured in its first column alone and set the row 270 pt high
+    let merged = |c: u32| sh.merge_at(CellRef::new(row, c)).is_some_and(|m| !m.is_single());
+    let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(c, cell)| {
+        if merged(c) {
+            return true;
+        }
         let st = wb.styles.get(cell.style);
         st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wrap && !cell.value.as_text().is_some_and(|t| t.contains('\n'))
     });
@@ -657,6 +663,9 @@ pub fn auto_row_height(wb: &mut Workbook, si: usize, row: u32) {
     }
     let mut need: f32 = default;
     for (c, cell) in sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1) {
+        if merged(c) {
+            continue;
+        }
         let st = wb.styles.get(cell.style);
         let size = st.font.size;
         let line = (size * 1.8).round().max(default * size / gridcraft_model::DEFAULT_FONT_SIZE);

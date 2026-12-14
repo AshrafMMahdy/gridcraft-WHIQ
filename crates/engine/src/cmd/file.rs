@@ -58,11 +58,15 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
+    // WHIQ (item 78): a relative path is the file's place in the read root, and the workbook keeps that place (it kept the path as
+    // sent, and the answer named it under the process's working folder, where no such file is)
+    let resolved = str_param(p, "path").map(|x| crate::file_access::resolve_relative(x, crate::file_access::Access::Read));
+    let path_param = resolved.as_deref();
     // WHIQ: an .xlsx package is read straight from its file (never whole into memory; its
     // sheets stream from the zip). Everything else is read as bytes.
     #[cfg(not(target_arch = "wasm32"))]
     if str_param(p, "base64").is_none()
-        && let Some(path) = str_param(p, "path")
+        && let Some(path) = path_param
         && !s.documents().iter().any(|d| d.path.as_deref() == Some(path))
         && let Some((wb, warnings)) = crate::io::open_xlsx_file(path)?
     {
@@ -70,7 +74,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let (name, bytes) = if let Some(b) = str_param(p, "base64") {
         (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
-    } else if let Some(path) = str_param(p, "path") {
+    } else if let Some(path) = path_param {
         // Already open? Switch to it.
         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
             s.set_active(i);
@@ -110,7 +114,9 @@ fn adopt_opened(
             "the workbook is large: its sheets stay on disk until used, and its formulas show the values the file stored (it was not recalculated at open); recalculate to compute them".to_string(),
         );
     }
-    wb.source_dir = str_param(p, "path").and_then(crate::io::source_dir);
+    // (item 78: the file's place, `name` — a relative path resolved in the read root, as file.open read it)
+    let from_file = str_param(p, "path").is_some();
+    wb.source_dir = from_file.then_some(name.as_str()).and_then(crate::io::source_dir);
     let title = if imported {
         format!("{} (imported).xlsx", std::path::Path::new(&name).file_stem().and_then(|n| n.to_str()).unwrap_or("Book"))
     } else {
@@ -119,7 +125,7 @@ fn adopt_opened(
     // An import has no save target: ordinary Save must ask for a new destination. Neither does a
     // workbook decrypted with its password, so Save never replaces the encrypted original with
     // an unprotected copy.
-    let path = str_param(p, "path").filter(|_| !imported && !encrypted).map(str::to_string);
+    let path = from_file.then(|| name.clone()).filter(|_| !imported && !encrypted);
     // Replace an untouched blank Book1 like Excel does.
     if s.documents().len() == 1
         && s.active().is_some_and(|d| d.path.is_none() && !d.is_dirty() && d.undo.is_empty() && d.wb.sheets.iter().all(|sh| sh.cells.is_empty()))
@@ -147,7 +153,10 @@ fn adopt_opened(
 }
 
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
-    let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
+    // WHIQ (item 78): a relative path is its place in the write root, kept on the workbook and named in the answer so (it was kept
+    // as sent, and named under the process's working folder)
+    let given = str_param(p, "path").map(|x| crate::file_access::resolve_relative(x, crate::file_access::Access::Write));
+    let path = match given.or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
             s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));

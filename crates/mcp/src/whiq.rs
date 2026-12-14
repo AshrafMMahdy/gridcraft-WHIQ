@@ -54,7 +54,7 @@ pub(crate) fn files_meta(name: &str) -> Option<Value> {
     if matches!(name, "execute_command" | "batch") {
         return Some(json!({"read": [], "opens": false, "commands": {
             "insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"], "pageLayout.background": ["path"],
-            "automate.runScript": ["path"]
+            "automate.runScript": ["path"], "edit.paste": ["path"]
         }}));
     }
     let (read, opens): (&[&str], bool) = match name {
@@ -504,8 +504,11 @@ fn more_definitions() -> Vec<Value> {
     };
     let mut range_props = png_common();
     range_props["range"] = string("Range to draw, e.g. \"A1:F20\" or \"Sheet2!B2:H30\"");
+    // WHIQ (item 78): a range takes `max_pixels` too (the merged `render` tool lists it, and a range with it was refused)
+    let max_pixels = int("Longest side in pixels: the scale shrinks to fit (when left out: 4000 for a whole sheet, none for a range)");
+    range_props["max_pixels"] = max_pixels.clone();
     let mut sheet_props = png_common();
-    sheet_props["max_pixels"] = int("Longest side in pixels (default 4000): the scale shrinks to fit");
+    sheet_props["max_pixels"] = max_pixels;
     vec![
         tool(
             "render_range",
@@ -566,10 +569,9 @@ fn editing_definitions() -> Vec<Value> {
             "Close workbook",
             "Close an open workbook (by its `document` handle, default the active one) to free its memory. A workbook with \
              unsaved changes stays open unless `discard: true`. The other open workbooks are untouched.",
-            obj(json!({"discard": boolean("Close even with unsaved changes (they are lost). Default false")}), &[]),
-            crate::tools::OVERWRITE,
-        ),
-    ]
+        obj(json!({"discard": boolean("Close even with unsaved changes (they are lost). Default false")}), &[]),
+        crate::tools::OVERWRITE,
+    )]
 }
 
 fn enumeration(desc: &str, values: &[&str]) -> Value {
@@ -767,6 +769,8 @@ fn render(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> {
         if let Some(o) = p.as_object_mut() {
             o.remove("range");
         }
+    } else if let Some(m) = a.get("max_pixels").filter(|v| !v.is_null()) {
+        p["maxPixels"] = m.clone();
     }
     if let Some(r) = a.get("range").and_then(Value::as_str)
         && let (Some(sheet), _) = split_sheet(r)
@@ -1141,16 +1145,8 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
                     r.previous_renamed_to.as_ref().map(|old| json!({"path": r.path.display().to_string(), "previous": old.display().to_string()}))
                 })
                 .collect();
+            // WHIQ (item 78): the rename is said once, in `notice`, with the list beside it (a warning said it a third time)
             if !renamed.is_empty() {
-                for r in &reports {
-                    if let Some(old) = &r.previous_renamed_to {
-                        warnings.push(format!(
-                            "{} already existed: it was renamed to {} (pass overwrite: true to replace a file instead)",
-                            r.path.display(),
-                            old.display()
-                        ));
-                    }
-                }
                 v["notice"] = json!(format!(
                     "an existing file was kept: {} (pass overwrite: true to replace instead)",
                     renamed.iter().filter_map(|r| r["previous"].as_str()).collect::<Vec<_>>().join(", ")
@@ -1585,7 +1581,7 @@ fn batch(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Va
             let rolled = b.end_batch(false, &label);
             return Err(ToolError::new(
                 "cancelled",
-                format!("cancelled before operation {} of {total}", i + 1),
+                format!("cancelled before commands[{i}] (of {total}, counted from 0 as `results` index them)"),
                 if rolled {
                     "the workbook is as it was before the batch: send it again to do it"
                 } else {
@@ -1596,6 +1592,7 @@ fn batch(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Va
             .with("stopped_at", json!(i))
             .with("rolled_back", json!(rolled)));
         }
+        // WHIQ (item 78): an operation is named by the index its result carries (`commands[8]`); "operation 9" named result 8
         // WHIQ (2026-11-01): an operation that names no sheet acts on the ACTIVE one — the result says which, and a
         // workbook of several sheets gets a warning (a hosted run overwrote another sheet's formula this way, silently).
         // (item 29.8) only an operation that gives a cell, range, row or column reference: a workbook-wide one (edit.replace, a
@@ -1607,7 +1604,7 @@ fn batch(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Va
                 if let Some(sh) = implicit {
                     let several = b.call("document.inspect", json!({})).ok().and_then(|x| x["sheets"].as_array().map(Vec::len)).unwrap_or(1) > 1;
                     if several {
-                        warnings.push(format!("operation {} (`{name}`) named no sheet: it acted on the active sheet \"{sh}\" — name the sheet (Sheet!A1) when the workbook has several", i + 1));
+                        warnings.push(format!("commands[{i}] (`{name}`) named no sheet: it acted on the active sheet \"{sh}\" — name the sheet (Sheet!A1) when the workbook has several"));
                     }
                     r["sheet"] = json!(sh);
                 }
@@ -1628,7 +1625,7 @@ fn batch(b: &mut dyn Backend, a: &Args, warnings: &mut Vec<String>) -> Result<Va
                     } else {
                         format!("{}; the operations before it ran (see results); send the rest as a new batch", e.next_step)
                     };
-                    return Err(ToolError::new(&e.code, format!("operation {} of {total} (`{name}`) failed: {}", i + 1, e.reason), next)
+                    return Err(ToolError::new(&e.code, format!("commands[{i}] (`{name}`, counted from 0 of {total}) failed: {}", e.reason), next)
                         .with("results", json!(results))
                         .with("failed_at", json!(i))
                         .with("rolled_back", json!(rolled)));

@@ -215,6 +215,7 @@ pub fn read_csv_noted(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, Vec<
     let mut styles = std::mem::take(&mut wb.styles);
     let mut fmt_cache: Vec<(&'static str, StyleId)> = vec![];
     let mut row: u32 = 0;
+    let (mut formulas, mut not_formulas) = (0usize, 0usize);
     parse_records(&text, delim, quote, |rec| {
         if row >= MAX_ROWS {
             rows_cut = true;
@@ -230,6 +231,21 @@ pub fn read_csv_noted(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, Vec<
                 continue;
             }
             let pos = CellRef::new(row, col as u32);
+            // WHIQ (item 78): a field that starts with "=" and reads as a formula is entered as one, as Excel opens a CSV (it was
+            // kept as text without a word); one that does not read stays text, and the answer says how many of each
+            let formula = (opts.parse_values && f.len() > 1 && f.starts_with('=')).then(|| gridcraft_formula::parse(&f[1..]).is_ok());
+            if formula == Some(true) {
+                formulas += 1;
+                sheet
+                    .cells
+                    .set(pos, Cell { value: Value::Empty, formula: Some(Arc::new(gridcraft_model::Formula::new(&f))), style: StyleId::DEFAULT });
+                continue;
+            }
+            if formula == Some(false) {
+                not_formulas += 1;
+                sheet.cells.set(pos, Cell::value(Value::Text(Arc::from(f))));
+                continue;
+            }
             let cell = if opts.parse_values {
                 let p = parse_input(&f, opts.date_system);
                 let style = match p.format {
@@ -254,6 +270,12 @@ pub fn read_csv_noted(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, Vec<
     });
     wb.styles = styles;
     wb.sheets = vec![Arc::new(sheet)];
+    if formulas > 0 {
+        notes.push(format!("{formulas} field(s) starting with \"=\" were entered as formulas, as Excel opens a CSV"));
+    }
+    if not_formulas > 0 {
+        notes.push(format!("{not_formulas} field(s) starting with \"=\" do not read as formulas and were kept as text"));
+    }
     if rows_cut {
         notes.push(format!("the file has more rows than a sheet holds ({MAX_ROWS}): the rows after it were not loaded"));
     }

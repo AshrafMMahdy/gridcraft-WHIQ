@@ -47,7 +47,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Home", "Clipboard"],
             Some("Cmd+V"),
-            "{at?: \"C3\", text?: \"tab-separated text from the system clipboard\", html?: \"the clipboard's HTML flavour; cells the source recorded as numbers (x:num, sdval) stay numbers\"}",
+            "{at?: \"C3\", text?: \"tab-separated text from the system clipboard\", html?: \"the clipboard's HTML flavour; cells the source recorded as numbers (x:num, sdval) stay numbers\", path?: \"a file holding what would be on the clipboard, instead of text/html: a web page (.html) or tab-separated text (.txt, .tsv)\"}",
             has_doc,
             paste
         ),
@@ -108,7 +108,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Painter",
             ["Home", "Clipboard"],
             None,
-            "{sticky?: bool} — first call picks up the selection's formats; with {apply: \"C3:D4\"} pastes them",
+            "{range?: \"A1:B2\" (the cells whose formats are picked up; the selection when left out; \"Data!A1\" names their sheet), apply?: \"C3:D4\" (the cells they are pasted onto; \"Sheet2!C3\" names their sheet), sticky?: bool} — a call without `apply` picks up; with `apply` it pastes what was picked up, or picks up `range` and pastes it in one call",
             has_doc,
             format_painter
         ),
@@ -1029,7 +1029,64 @@ enum What {
     ValuesAndNumberFormats,
 }
 
+/// WHIQ (item 78): `path`, a file holding what would be on the clipboard (the engines share no clipboard, so a file carries it, as
+/// DeckCraft's Paste takes it): a web page as its HTML, a tab-separated text file as its text. Returns the params with that
+/// flavour in place of `path`, or `None` when no `path` was sent.
+fn clipboard_file(p: &Json) -> Result<Option<Json>> {
+    let Some(path) = str_param(p, "path") else { return Ok(None) };
+    if str_param(p, "text").is_some() || str_param(p, "html").is_some() {
+        return Err(bad("edit.paste", "send `path`, or `text` / `html`, not both: nothing was pasted"));
+    }
+    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let web = matches!(ext.as_str(), "html" | "htm" | "xhtml");
+    if !web && !matches!(ext.as_str(), "txt" | "tsv" | "text") {
+        let instead = match ext.as_str() {
+            "csv" => "a CSV file: bring it in with data.fromTextCsv {path} (a new sheet, as Excel's From Text/CSV), or open it",
+            "xlsx" | "xlsm" | "xlsb" | "xls" | "xltx" | "xltm" | "ods" => {
+                "a workbook: open it, copy the range there (edit.copy) and paste it here, both workbooks open at once"
+            }
+            "docx" | "docm" | "doc" | "dotx" | "odt" | "rtf" => {
+                "a document: save it (or the part with the table) as a web page (.html) and paste that file"
+            }
+            "json" => "a JSON file: bring it in with data.getData {path} (an array of objects becomes a table on a new sheet)",
+            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif" | "tiff" | "svg" | "emf" | "wmf" => "a picture: insert it with insert.picture {path}",
+            _ => "not a web page or a text file",
+        };
+        return Err(bad(
+            "edit.paste",
+            format!(
+                "`path` is a web page (.html) or a tab-separated text file (.txt, .tsv) holding what to paste; {path} is {instead}, so nothing was pasted"
+            ),
+        ));
+    }
+    // (read whole, so at most this process's memory budget, said in words past it)
+    let budget = gridcraft_core::memory::budget();
+    if let Some(len) = crate::io::file_len(path)?
+        && len > budget
+    {
+        return Err(bad(
+            "edit.paste",
+            format!(
+                "{path} is {} MB and is read whole into memory, past this process's {} MB memory budget (--max-memory-mb), so nothing was pasted: paste a smaller part of it",
+                len >> 20,
+                budget >> 20
+            ),
+        ));
+    }
+    let bytes = crate::io::read_file(path)?;
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+    let mut q = p.clone();
+    if let Some(o) = q.as_object_mut() {
+        o.remove("path");
+        o.insert((if web { "html" } else { "text" }).into(), Json::String(body));
+    }
+    Ok(Some(q))
+}
+
 fn paste(s: &mut Session, p: &Json) -> Result<Json> {
+    if let Some(q) = clipboard_file(p)? {
+        return paste(s, &q);
+    }
     // External text (from the system clipboard) when it differs from ours.
     if let Some(text) = str_param(p, "text")
         && s.clipboard.as_ref().is_none_or(|c| c.text.trim_end_matches(['\r', '\n']) != text.trim_end_matches(['\r', '\n']))
@@ -1856,33 +1913,83 @@ fn replace_ci(text: &str, what: &str, with: &str) -> String {
 // ---------------------------------------------------------------- format painter
 
 fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
-    if let Some(dest) = str_param(p, "apply").and_then(RangeRef::parse) {
-        let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
-        let dest_sheet = s.doc()?.wb.active_sheet;
-        let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
-        edit(s, |cx| {
-            let Some(src_sheet) = wb.sheet(sheet) else { return Ok(()) };
-            let (h, w) = (src.height(), src.width());
-            let dest = if dest.is_single() { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
-            for c in dest.iter().take(2_000_000) {
-                let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
-                let st = src_sheet.style_id(sc);
-                let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
-                cx.sheet_mut(dest_sheet)?.set_style(c, st);
-                cx.touch(dest_sheet, c);
-            }
-            *cx.sel = crate::Selection::range(dest);
-            Ok(())
+    // WHIQ (item 78): the source may be named (`range`), the target may name its sheet, a target that is not a range is refused in
+    // words (it was taken as a new pick-up, answering null), and both steps say what they did (each answered null)
+    let sheet_named = |s: &Session, key: &str, t: &str| -> Result<(usize, RangeRef)> {
+        let d = s.doc()?;
+        let (name, body) = split_sheet(t.trim());
+        let sheet = match name {
+            Some(n) => d.wb.sheet_index(&n).ok_or_else(|| bad("edit.formatPainter", format!("no sheet named `{n}` (in `{key}`: `{t}`)")))?,
+            None => d.wb.active_sheet,
+        };
+        let r = RangeRef::parse(body.trim()).ok_or_else(|| {
+            bad("edit.formatPainter", format!("`{key}` is not a range: `{t}`; send cells like \"C3:D4\" (\"Sheet2!C3\" names their sheet)"))
         })?;
-        if !sticky {
-            s.format_painter = None;
-        }
-        return ok();
+        Ok((sheet, r))
+    };
+    let sticky = bool_param(p, "sticky");
+    let apply = match any_param(p, "apply") {
+        None => None,
+        Some(Json::String(t)) => Some(sheet_named(s, "apply", t)?),
+        Some(v) => return Err(bad("edit.formatPainter", format!("`apply` is a range of cells like \"C3:D4\"; it was sent as {v}"))),
+    };
+    let source = match any_param(p, "range") {
+        None => None,
+        Some(Json::String(t)) => Some(sheet_named(s, "range", t)?),
+        Some(v) => return Err(bad("edit.formatPainter", format!("`range` is a range of cells like \"A1:B2\"; it was sent as {v}"))),
+    };
+    if source.is_some() || apply.is_none() {
+        let d = s.doc()?;
+        let (sheet, src) = source.unwrap_or((d.wb.active_sheet, d.selection.current()));
+        s.format_painter = Some((d.wb.clone(), sheet, src, sticky.unwrap_or(false)));
     }
-    let sticky = bool_param(p, "sticky").unwrap_or(false);
+    let Some((dest_sheet, dest)) = apply else {
+        let (_, sheet, src, sticky) = s.format_painter.clone().ok_or(EngineError::NoDocument)?;
+        let name = s.doc()?.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default();
+        return Ok(json!({"picked_up": format!("{}!{}", gridcraft_formula::quote_sheet(&name), src.a1()), "sticky": sticky}));
+    };
+    let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else {
+        return Err(bad(
+            "edit.formatPainter",
+            "nothing was picked up, so nothing was pasted: send `range` (the cells whose formats to copy) with `apply`",
+        ));
+    };
+    let (h, w) = (src.height(), src.width());
+    let dest = if dest.is_single() { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
+    if dest.count() > 2_000_000 {
+        // (said when hit; the number is item 76's to settle — it cut the paste at 2,000,000 cells without a word)
+        return Err(bad(
+            "edit.formatPainter",
+            format!(
+                "Format Painter pastes onto at most 2,000,000 cells and {} holds {}, so nothing was pasted: paste onto a smaller range",
+                dest.a1(),
+                dest.count()
+            ),
+        ));
+    }
+    let active = s.doc()?.wb.active_sheet;
+    let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
+    edit(s, |cx| {
+        let Some(src_sheet) = wb.sheet(sheet) else { return Err(bad("edit.formatPainter", "the sheet the formats were picked up from is gone")) };
+        for c in dest.iter() {
+            let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
+            let st = src_sheet.style_id(sc);
+            let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+            cx.sheet_mut(dest_sheet)?.set_style(c, st);
+            cx.touch(dest_sheet, c);
+        }
+        if dest_sheet == active {
+            *cx.sel = crate::Selection::range(dest);
+        }
+        Ok(())
+    })?;
+    if !sticky {
+        s.format_painter = None;
+    }
     let d = s.doc()?;
-    s.format_painter = Some((d.wb.clone(), d.wb.active_sheet, d.selection.current(), sticky));
-    ok()
+    let named = |i: usize| d.wb.sheet(i).map(|sh| gridcraft_formula::quote_sheet(&sh.name)).unwrap_or_default();
+    let from = wb.sheet(sheet).map(|sh| gridcraft_formula::quote_sheet(&sh.name)).unwrap_or_default();
+    Ok(json!({"from": format!("{from}!{}", src.a1()), "applied": format!("{}!{}", named(dest_sheet), dest.a1()), "sticky": sticky}))
 }
 
 fn begin_edit(s: &mut Session, _: &Json) -> Result<Json> {

@@ -858,6 +858,9 @@ fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
         return ok();
     };
     let text = String::from_utf8_lossy(&bytes);
+    // WHIQ (item 78): the number format the CSV reader gave a cell (a date, a time, a percentage), kept as `open` keeps it: an ISO
+    // date came in as its serial (46509) in General
+    let mut formats: Vec<(u32, u32, String)> = Vec::new();
     // JSON array of objects → rows.
     let rows: Vec<Vec<Json>> =
         if text.trim_start().starts_with('[') {
@@ -885,10 +888,22 @@ fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
             let wb = gridcraft_xlsx::read_csv(&bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             let sh = wb.sheet(0).ok_or(EngineError::NoDocument)?;
             let Some(u) = sh.used_range() else { return Err(EngineError::Other("The file is empty.".into())) };
+            for r in u.start.row..=u.end.row {
+                for c in u.start.col..=u.end.col {
+                    let code = wb.styles.get(sh.style_id(CellRef::new(r, c))).num_fmt.as_str();
+                    if code != "General" && matches!(sh.value(CellRef::new(r, c)), Value::Number(_)) {
+                        formats.push((r - u.start.row, c - u.start.col, code.to_string()));
+                    }
+                }
+            }
             (u.start.row..=u.end.row)
                 .map(|r| {
                     (u.start.col..=u.end.col)
                         .map(|c| match sh.value(CellRef::new(r, c)) {
+                            // (item 78: the reader enters a formula field as a formula; it is typed in as one, as before)
+                            _ if sh.cell(CellRef::new(r, c)).is_some_and(|x| x.formula.is_some()) => {
+                                json!(sh.cell(CellRef::new(r, c)).and_then(|x| x.formula.as_ref()).map(|f| format!("={}", f.text)))
+                            }
                             Value::Number(n) => json!(n),
                             Value::Bool(b) => json!(b),
                             Value::Empty => Json::Null,
@@ -907,6 +922,20 @@ fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let r = s.execute("home.insertSheet", json!({"name": name})).or_else(|_| s.execute("home.insertSheet", json!({})))?;
     let w = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
     s.execute("range.setValues", json!({"range": "A1", "values": rows}))?;
+    if !formats.is_empty() {
+        edit(s, |cx| {
+            let si = cx.sheet_index();
+            for (r, c, code) in &formats {
+                let at = CellRef::new(*r, *c);
+                let sh = cx.sheet_mut(si)?;
+                let Some(mut cell) = sh.cell(at).cloned() else { continue };
+                cell.style = cx.wb.styles.derive(cell.style, |st| st.num_fmt = gridcraft_model::NumFmt::new(code));
+                cx.sheet_mut(si)?.set_cell(at, cell);
+                cx.touch(si, at);
+            }
+            Ok(())
+        })?;
+    }
     let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(rows.len() as u32 - 1, w as u32 - 1));
     let _ = s.execute("insert.table", json!({"range": range.a1(), "header": true}));
     let _ = s.execute("home.autofitColumnWidth", json!({"cols": RangeRef::cols(0, w as u32 - 1).a1()}));
@@ -982,7 +1011,10 @@ fn all_scripts(s: &mut Session, _: &Json) -> Result<Json> {
 fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = match (str_param(p, "name"), str_param(p, "path")) {
         (Some(_), Some(_)) | (None, None) => {
-            return Err(bad("automate.runScript", "give `name` (a script saved in this workbook: automate.allScripts lists them) or `path` (a script file), one of them"))
+            return Err(bad(
+                "automate.runScript",
+                "give `name` (a script saved in this workbook: automate.allScripts lists them) or `path` (a script file), one of them",
+            ));
         }
         (Some(name), None) => {
             let all = stash_get(&s.doc()?.wb, SCRIPTS_NAME);
@@ -996,13 +1028,27 @@ fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(len) = crate::io::file_len(path)?
                 && len > budget
             {
-                return Err(bad("automate.runScript", format!("{path} is {} MB; a script file is read whole into memory, and this process may use {} MB (--max-memory-mb): split it into smaller script files run one after another, or raise the engine's memory limit", len >> 20, budget >> 20)));
+                return Err(bad(
+                    "automate.runScript",
+                    format!(
+                        "{path} is {} MB; a script file is read whole into memory, and this process may use {} MB (--max-memory-mb): split it into smaller script files run one after another, or raise the engine's memory limit",
+                        len >> 20,
+                        budget >> 20
+                    ),
+                ));
             }
             let bytes = crate::io::read_file(path)?;
-            let v: Json = serde_json::from_slice(&bytes).map_err(|e| bad("automate.runScript", format!("{path} is not a script file: {e} — a script file is a JSON list of {{command, params}}")))?;
-            let steps = v.as_array().cloned().ok_or_else(|| bad("automate.runScript", format!("{path} is not a script file: a script file is a JSON list of {{command, params}}")))?;
+            let v: Json = serde_json::from_slice(&bytes).map_err(|e| {
+                bad("automate.runScript", format!("{path} is not a script file: {e} — a script file is a JSON list of {{command, params}}"))
+            })?;
+            let steps = v.as_array().cloned().ok_or_else(|| {
+                bad("automate.runScript", format!("{path} is not a script file: a script file is a JSON list of {{command, params}}"))
+            })?;
             if let Some(i) = steps.iter().position(|st| !st.get("command").is_some_and(Json::is_string)) {
-                return Err(bad("automate.runScript", format!("{path}: step {} has no `command` (each step is {{command, params}}); nothing was run", i + 1)));
+                return Err(bad(
+                    "automate.runScript",
+                    format!("{path}: step {} has no `command` (each step is {{command, params}}); nothing was run", i + 1),
+                ));
             }
             steps
         }
