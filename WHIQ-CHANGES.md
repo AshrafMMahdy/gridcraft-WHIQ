@@ -1321,3 +1321,11 @@ Review fixes (blind review, item 68):
 - A save over an existing file says the rename once: `previous_files_renamed` and one `notice` (a warning said it a third time).
 - `open` and `save` keep a relative path's place in the read or write root on the workbook and name it so (the answer named it under the
   process's working folder, where no such file is). Opening an HTML file is refused naming `edit.paste {path}`.
+- (review) A pasted file is decoded as the CSV reader decodes (a byte-order mark, UTF-8, else its code page); a table's cells spanning
+  rows keep the columns of the cells beside them, and spanned cells are pasted merged, as Excel pastes them; a page of several tables
+  says the first was pasted. The unknown-parameter check runs only on a command that ran (a failed one had not read every real
+  parameter yet: ledger item 83 is the check before running); an empty clipboard names the ways in. From Text/CSV loads values, as
+  Excel's does: a field that would be read as a formula stays its text, said (one that was not a formula stopped the import). Opening a
+  CSV takes "+" and "-" formulas as Excel does. Format Painter keeps an earlier pick-up when a paste is refused, and `sticky` with a
+  paste keeps or ends sticky mode. Argument errors name the tool as the agent called it; `max_pixels` is refused under its own name; a
+  web archive (.mht) is refused naming the way.
