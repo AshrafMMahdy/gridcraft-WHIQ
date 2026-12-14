@@ -731,7 +731,8 @@ fn old_rename() {
     let old = dir.join("OLD_report.xlsx");
     assert_eq!(v["previous_files_renamed"][0]["previous"], old.to_str().unwrap(), "{v}");
     assert!(v["notice"].as_str().unwrap().contains("OLD_report.xlsx"), "{v}");
-    assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("OLD_report.xlsx")));
+    // (item 78) said once: the list and one notice, no warning repeating it
+    assert!(!v.get("warnings").is_some_and(|w| w.to_string().contains("OLD_report.xlsx")), "{v}");
     assert_eq!(cells_of(&dir.join("report.xlsx"), "A1"), json!([["new"]]));
     // Saving again keeps our own earlier save too (OLD_2_), as in every craft app.
     m.ok("execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "newer"}}));
@@ -824,7 +825,7 @@ fn annotations() {
     assert!(files("save").is_null(), "a save's path is written, not read");
     // (item 29.8) the commands execute and batch run that read a file the call names, and the params naming it (a supervisor
     // stages those files); each is a command
-    let cmds = json!({"read": [], "opens": false, "commands": {"insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"], "pageLayout.background": ["path"], "automate.runScript": ["path"]}});
+    let cmds = json!({"read": [], "opens": false, "commands": {"insert.picture": ["path"], "data.fromTextCsv": ["path"], "data.getData": ["path"], "pageLayout.background": ["path"], "automate.runScript": ["path"], "edit.paste": ["path"]}});
     assert_eq!(files("execute"), cmds);
     assert_eq!(files("batch"), cmds);
     for id in cmds["commands"].as_object().unwrap().keys() {
