@@ -1,4 +1,4 @@
-use gridcraft_core::{CellRef, Value};
+use gridcraft_core::{CellRef, RangeRef, Value};
 use serde_json::json;
 
 use crate::Session;
@@ -3795,10 +3795,13 @@ fn paste_takes_a_file_and_names_what_it_does_not_read() {
     assert!(e.contains("a workbook: open it"), "{e}");
     let e = s.execute_headless_all_read("edit.paste", json!({"path": txt.to_str().unwrap(), "text": "x"})).unwrap_err().to_string();
     assert!(e.contains("not both"), "{e}");
-    // an unknown parameter on a paste that fails: named, with the command's own answer after it
+    // an empty clipboard: the refusal names the ways in (a parameter a failed command did not read is not called unknown: it may
+    // be one the command had not reached — review of item 78)
     s.execute("edit.clearClipboard", json!({})).ok();
     let e = s.execute_headless_all_read("edit.paste", json!({"file": "x.html"})).unwrap_err().to_string();
-    assert!(e.contains("`file` is not read by `edit.paste`") && e.contains("Nothing to paste"), "{e}");
+    assert!(e.contains("Nothing to paste") && e.contains("`path`") && !e.contains("not read by"), "{e}");
+    let e = s.execute_headless_all_read("edit.pasteSpecial", json!({"what": "values", "at": "D1"})).unwrap_err().to_string();
+    assert!(e.contains("clipboard is empty") && !e.contains("`at` is not read"), "{e}");
     // a parameter of the wrong type on a paste that fails: named
     let e = s.execute_headless_all_read("edit.paste", json!({"path": 5})).unwrap_err().to_string();
     assert!(e.contains("path") && e.contains("text") && e.contains("Nothing to paste"), "{e}");
@@ -3896,15 +3899,95 @@ fn a_csv_opens_with_its_formulas() {
     let mut s = Session::new();
     let r = s.execute("file.open", json!({"path": f.to_str().unwrap()})).unwrap();
     let notes = r.to_string();
-    assert!(notes.contains("2 field(s) starting with \\\"=\\\" were entered as formulas"), "{notes}");
-    assert!(notes.contains("1 field(s) starting with \\\"=\\\" do not read as formulas"), "{notes}");
+    assert!(notes.contains("2 field(s) starting with") && notes.contains("were entered as formulas"), "{notes}");
+    assert!(notes.contains("1 field(s) starting with") && notes.contains("do not read as formulas"), "{notes}");
     let sh = s.doc().unwrap().wb.active().unwrap().clone();
     assert_eq!(sh.value(CellRef::parse("C2").unwrap()), Value::number(3.0));
     assert_eq!(sh.value(CellRef::parse("C3").unwrap()), Value::number(4.0));
     assert_eq!(sh.value(CellRef::parse("C4").unwrap()), Value::text("=bad("));
-    // From Text/CSV takes the same file: its formulas are typed in, as before
+    // From Text/CSV takes the same file as values, as Excel's does (review of item 78): the formula stays its text
     s.execute("data.fromTextCsv", json!({"path": f.to_str().unwrap()})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap().clone();
-    assert_eq!(sh.cell(CellRef::parse("C2").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone()), Some("A2+B2".into()));
+    assert_eq!(sh.value(CellRef::parse("C2").unwrap()), Value::text("=A2+B2"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// WHIQ (review of item 78): a pasted file is decoded by its byte-order mark, else UTF-8, else its code page; a table's merged cells
+// keep their columns and are merged; a page of several tables says so; a web archive is refused naming the way
+#[test]
+fn a_pasted_file_is_decoded_and_its_spans_kept() {
+    let mut s = s();
+    let dir = std::env::temp_dir().join(format!("gc-paste-decode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = |s: &Session, a: &str| s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap());
+    // UTF-16 with its mark (Excel's "Unicode Text")
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("Item\tQty\nm²\t3\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    let f = dir.join("u16.txt");
+    std::fs::write(&f, utf16).unwrap();
+    s.execute_headless_all_read("edit.paste", json!({"path": f.to_str().unwrap(), "at": "A1"})).unwrap();
+    assert_eq!(text(&s, "A1"), Value::text("Item"));
+    assert_eq!(text(&s, "A2"), Value::text("m²"));
+    // Windows-1252 (Excel's "Text (Tab delimited)"): £ and ² read as themselves
+    let f = dir.join("w1252.txt");
+    std::fs::write(&f, b"Rate\tUnit\n\xA395\tm\xB2\n").unwrap();
+    s.execute_headless_all_read("edit.paste", json!({"path": f.to_str().unwrap(), "at": "D1"})).unwrap();
+    assert_eq!(text(&s, "E2"), Value::text("m²"));
+    // a rowspan: the cells below keep their columns, the spanned cell is merged
+    let f = dir.join("span.html");
+    std::fs::write(&f, "<table><tr><th>Ref</th><th>Description</th><th>Qty</th></tr><tr><td rowspan=2>1.2</td><td>Concrete</td><td>12</td></tr><tr><td>Rebar</td><td>3.2</td></tr></table>").unwrap();
+    let r = s.execute_headless_all_read("edit.paste", json!({"path": f.to_str().unwrap(), "at": "A10"})).unwrap();
+    assert_eq!(text(&s, "B12"), Value::text("Rebar"));
+    assert_eq!(text(&s, "C12"), Value::number(3.2));
+    assert_eq!(r["merged"], json!(["A11:A12"]), "{r}");
+    assert!(s.doc().unwrap().wb.active().unwrap().merges.contains(&RangeRef::parse("A11:A12").unwrap()));
+    // two tables: the first pasted, said
+    let f = dir.join("two.html");
+    std::fs::write(&f, "<h1>Bill</h1><table><tr><td>a</td></tr></table><p>then</p><table><tr><td>b</td></tr></table>").unwrap();
+    let r = s.execute_headless_all_read("edit.paste", json!({"path": f.to_str().unwrap(), "at": "H1"})).unwrap();
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("holds 2 tables")), "{r}");
+    let e = s.execute_headless_all_read("edit.paste", json!({"path": "page.mht"})).unwrap_err().to_string();
+    assert!(e.contains("save it as a web page"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// WHIQ (review of item 78): From Text/CSV loads values, as Excel's does: a field that reads as a formula, or starts with "=", stays
+// its text, said (one that was not a formula stopped the import); opening the file takes "+" and "-" formulas as Excel does
+#[test]
+fn from_text_csv_keeps_formula_text_and_open_takes_signed_formulas() {
+    let mut s = s();
+    let csv = "Name,Value,Calc\n== heading ==,1,=B2*2\nx,2,+B3*2\n";
+    let r = s.execute("data.fromTextCsv", json!({"text": csv})).unwrap();
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("3 field(s)")), "{r}");
+    let sh = s.doc().unwrap().wb.active().unwrap().clone();
+    assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::text("== heading =="));
+    assert_eq!(sh.value(CellRef::parse("C2").unwrap()), Value::text("=B2*2"));
+    assert!(sh.cell(CellRef::parse("C3").unwrap()).is_some_and(|c| c.formula.is_none()));
+    let dir = std::env::temp_dir().join(format!("gc-csv-signed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("plus.csv");
+    std::fs::write(&f, "a,b,c\n2,+A2*2,-A2\n-5,+,text\n").unwrap();
+    let mut s = Session::new();
+    let r = s.execute("file.open", json!({"path": f.to_str().unwrap()})).unwrap();
+    assert!(r.to_string().contains("2 field(s) starting with"), "{r}");
+    let sh = s.doc().unwrap().wb.active().unwrap().clone();
+    assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::number(4.0));
+    assert_eq!(sh.value(CellRef::parse("C2").unwrap()), Value::number(-2.0));
+    assert_eq!(sh.value(CellRef::parse("A3").unwrap()), Value::number(-5.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// WHIQ (review of item 78): a refused paste leaves the pick-up as it was; `sticky` with a paste keeps or ends sticky mode
+#[test]
+fn format_painter_keeps_its_state_on_a_refusal() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    s.execute_headless_all_read("edit.formatPainter", json!({"range": "B5", "sticky": true})).unwrap();
+    let e = s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "A1:Z100000"})).unwrap_err().to_string();
+    assert!(e.contains("at most 2,000,000 cells"), "{e}");
+    let held = s.format_painter.clone().unwrap();
+    assert_eq!((held.2, held.3), (RangeRef::parse("B5").unwrap(), true), "the earlier pick-up stays");
+    let r = s.execute_headless_all_read("edit.formatPainter", json!({"apply": "C1", "sticky": false})).unwrap();
+    assert_eq!(r["sticky"], false, "{r}");
+    assert!(s.format_painter.is_none());
 }

@@ -49,7 +49,7 @@ use gridcraft_core::DateSystem;
 use gridcraft_model::Workbook;
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
-pub use csv::{read_csv, read_csv_noted, write_csv, write_csv_range_into};
+pub use csv::{decode_text, read_csv, read_csv_noted, write_csv, write_csv_range_into};
 pub use ods::read_ods;
 pub use passthrough::rebase_links;
 pub use tables::{builtin_format, col_width_to_px};
@@ -238,11 +238,14 @@ pub struct CsvOptions {
     pub date_system: DateSystem,
     /// Interpret fields like typed input (numbers, dates, booleans…); otherwise keep text.
     pub parse_values: bool,
+    /// WHIQ (review of item 78): a field that reads as a formula is entered as one (Excel's Open); off, it stays text (Excel's
+    /// From Text/CSV, which loads values).
+    pub formulas: bool,
 }
 
 impl Default for CsvOptions {
     fn default() -> Self {
-        CsvOptions { delimiter: b',', quote: b'"', date_system: DateSystem::D1900, parse_values: true }
+        CsvOptions { delimiter: b',', quote: b'"', date_system: DateSystem::D1900, parse_values: true, formulas: true }
     }
 }
 

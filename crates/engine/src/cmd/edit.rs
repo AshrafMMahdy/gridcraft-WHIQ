@@ -1048,6 +1048,7 @@ fn clipboard_file(p: &Json) -> Result<Option<Json>> {
             "docx" | "docm" | "doc" | "dotx" | "odt" | "rtf" => {
                 "a document: save it (or the part with the table) as a web page (.html) and paste that file"
             }
+            "mht" | "mhtml" => "a web archive: save it as a web page (.html) and paste that file",
             "json" => "a JSON file: bring it in with data.getData {path} (an array of objects becomes a table on a new sheet)",
             "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif" | "tiff" | "svg" | "emf" | "wmf" => "a picture: insert it with insert.picture {path}",
             _ => "not a web page or a text file",
@@ -1073,8 +1074,10 @@ fn clipboard_file(p: &Json) -> Result<Option<Json>> {
             ),
         ));
     }
+    // (review of item 78: decoded as the CSV reader decodes — a byte-order mark (UTF-8, UTF-16), else UTF-8, else the single-byte
+    // code page its bytes show; it was read as UTF-8 only: Excel's "Unicode Text" pasted as NULs, a Windows-1252 £ or m² as �)
     let bytes = crate::io::read_file(path)?;
-    let body = String::from_utf8_lossy(&bytes).into_owned();
+    let body = gridcraft_xlsx::decode_text(&bytes);
     let mut q = p.clone();
     if let Some(o) = q.as_object_mut() {
         o.remove("path");
@@ -1114,7 +1117,11 @@ fn paste(s: &mut Session, p: &Json) -> Result<Json> {
         return paste_text(s, p, &text);
     }
     if s.clipboard.is_none() {
-        return Err(EngineError::Other("Nothing to paste.".into()));
+        // (review of item 78: the refusal names the ways in)
+        return Err(bad(
+            "edit.paste",
+            "Nothing to paste: the clipboard is empty. Copy cells first (edit.copy), or send `text` (tab-separated), `html`, or `path` (a web page or a tab-separated text file)",
+        ));
     }
     paste_special(s, &json!({"what": "all", "at": any_param(p, "at").cloned().unwrap_or(Json::Null)}))
 }
@@ -1123,8 +1130,23 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(s.doc()?.selection.current().start);
     let rows: Vec<Vec<String>> = parse_tsv(text);
-    // The HTML flavour, when the host passed it: the number behind each cell's shown text.
-    let html = str_param(p, "html").map(crate::clip_html::table_cells).unwrap_or_default();
+    // The HTML flavour, when the host passed it: the number behind each cell's shown text, and (review of item 78) its merged
+    // cells, merged again as Excel pastes them, when its table is the one pasted (as many rows)
+    let table = str_param(p, "html").map(crate::clip_html::read_table).unwrap_or_default();
+    let spans: Vec<RangeRef> = if table.rows.len() == rows.len() {
+        table
+            .spans
+            .iter()
+            .filter_map(|&(r, c, nr, nc)| {
+                let a = at.offset(r as i64, c as i64)?;
+                Some(RangeRef::new(a, a.offset_clamped(nr.min(rows.len() - r) as i64 - 1, nc as i64 - 1)))
+            })
+            .filter(|m| !m.is_single())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let html = table.rows;
     let h = rows.len();
     let w = rows.iter().map(Vec::len).max().unwrap_or(0);
     edit(s, |cx| {
@@ -1147,6 +1169,11 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
                 cx.touch(sheet, c);
             }
         }
+        if !spans.is_empty() {
+            let sh = cx.sheet_mut(sheet)?;
+            sh.merges.retain(|m| !spans.iter().any(|n| n.intersects(m)));
+            sh.merges.extend(spans.iter().copied());
+        }
         if h > 0 && w > 0 {
             let end = at.offset_clamped(h as i64 - 1, w as i64 - 1);
             *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
@@ -1154,6 +1181,16 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
         Ok(())
     })?;
     let mut out = json!({"rows": h, "cols": w});
+    if !spans.is_empty() {
+        out["merged"] = json!(spans.iter().map(RangeRef::a1).collect::<Vec<_>>());
+    }
+    // (review of item 78: a page of several tables pasted its first without a word)
+    if table.tables > 1 {
+        out["note"] = json!(format!(
+            "the page holds {} tables; the first was pasted (save the one you want on its own, or paste its cells as `text`)",
+            table.tables
+        ));
+    }
     // WHIQ (item 68): HTML too large to read is said (the numbers it records were not taken, without a word)
     if str_param(p, "html").is_some_and(|t| t.len() > crate::display::clipboard_budget()) {
         out["note"] = json!(format!(
@@ -1236,7 +1273,9 @@ pub(crate) fn parse_tsv(text: &str) -> Vec<Vec<String>> {
 }
 
 fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
-    let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
+    let Some(clip) = s.clipboard.clone() else {
+        return Err(bad("edit.pasteSpecial", "Nothing to paste: the clipboard is empty; copy cells first (edit.copy or edit.cut)"));
+    };
     let what = match str_param(p, "what").unwrap_or("all") {
         "all" => What::All,
         "formulas" => What::Formulas,
@@ -1938,6 +1977,8 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
         Some(Json::String(t)) => Some(sheet_named(s, "range", t)?),
         Some(v) => return Err(bad("edit.formatPainter", format!("`range` is a range of cells like \"A1:B2\"; it was sent as {v}"))),
     };
+    // (review of item 78: a refused paste leaves the pick-up as it was before the call)
+    let prior = s.format_painter.clone();
     if source.is_some() || apply.is_none() {
         let d = s.doc()?;
         let (sheet, src) = source.unwrap_or((d.wb.active_sheet, d.selection.current()));
@@ -1948,15 +1989,18 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
         let name = s.doc()?.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default();
         return Ok(json!({"picked_up": format!("{}!{}", gridcraft_formula::quote_sheet(&name), src.a1()), "sticky": sticky}));
     };
-    let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else {
+    let Some((wb, sheet, src, held)) = s.format_painter.clone() else {
         return Err(bad(
             "edit.formatPainter",
             "nothing was picked up, so nothing was pasted: send `range` (the cells whose formats to copy) with `apply`",
         ));
     };
+    // `sticky` sent with a paste keeps the painter after it (true) or ends it (false), as clicking the painter again does
+    let sticky = sticky.unwrap_or(held);
     let (h, w) = (src.height(), src.width());
     let dest = if dest.is_single() { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
     if dest.count() > 2_000_000 {
+        s.format_painter = prior;
         // (said when hit; the number is item 76's to settle — it cut the paste at 2,000,000 cells without a word)
         return Err(bad(
             "edit.formatPainter",
@@ -1969,7 +2013,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let active = s.doc()?.wb.active_sheet;
     let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
-    edit(s, |cx| {
+    let painted = edit(s, |cx| {
         let Some(src_sheet) = wb.sheet(sheet) else { return Err(bad("edit.formatPainter", "the sheet the formats were picked up from is gone")) };
         for c in dest.iter() {
             let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
@@ -1982,8 +2026,16 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
             *cx.sel = crate::Selection::range(dest);
         }
         Ok(())
-    })?;
-    if !sticky {
+    });
+    if let Err(e) = painted {
+        s.format_painter = prior;
+        return Err(e);
+    }
+    if sticky {
+        if let Some(p) = s.format_painter.as_mut() {
+            p.3 = true;
+        }
+    } else {
         s.format_painter = None;
     }
     let d = s.doc()?;

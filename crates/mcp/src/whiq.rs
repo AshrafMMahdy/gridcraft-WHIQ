@@ -772,6 +772,12 @@ fn render(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> {
     } else if let Some(m) = a.get("max_pixels").filter(|v| !v.is_null()) {
         p["maxPixels"] = m.clone();
     }
+    // (review of item 78: refused under the name the agent sent, not the command's `maxPixels`)
+    if let Some(v) = a.get("max_pixels").filter(|v| !v.is_null())
+        && !v.as_f64().is_some_and(|n| n.is_finite() && n >= 16.0)
+    {
+        return Err(format!("`max_pixels` is a number of pixels of 16 or more (got {v}); nothing was drawn"));
+    }
     if let Some(r) = a.get("range").and_then(Value::as_str)
         && let (Some(sheet), _) = split_sheet(r)
     {
@@ -1218,12 +1224,13 @@ fn example_args(def: &Value) -> String {
 
 fn invalid_argument(def: &Value, msg: &str) -> ToolError {
     let props: Vec<&str> = def["inputSchema"]["properties"].as_object().map(|p| p.keys().map(String::as_str).collect()).unwrap_or_default();
-    ToolError::new(
-        "invalid_argument",
-        msg,
-        format!("call {} again with arguments like {}", def["name"].as_str().unwrap_or("the tool"), example_args(def)),
-    )
-    .with("accepted_arguments", json!(props))
+    // WHIQ (review of item 78): the tool is named as the agent called it (`render`, `execute`), not by its inner name
+    // (`render_range`, `execute_command`)
+    let inner = def["name"].as_str().unwrap_or("the tool");
+    let public = crate::agent::public_name(inner);
+    let msg = msg.strip_prefix(inner).map_or_else(|| msg.to_string(), |rest| format!("{public}{rest}"));
+    ToolError::new("invalid_argument", msg, format!("call {public} again with arguments like {}", example_args(def)))
+        .with("accepted_arguments", json!(props))
 }
 
 fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warnings: &mut Vec<String>) -> Result<Value, ToolError> {

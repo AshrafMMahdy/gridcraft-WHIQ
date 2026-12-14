@@ -232,8 +232,11 @@ pub fn read_csv_noted(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, Vec<
             }
             let pos = CellRef::new(row, col as u32);
             // WHIQ (item 78): a field that starts with "=" and reads as a formula is entered as one, as Excel opens a CSV (it was
-            // kept as text without a word); one that does not read stays text, and the answer says how many of each
-            let formula = (opts.parse_values && f.len() > 1 && f.starts_with('=')).then(|| gridcraft_formula::parse(&f[1..]).is_ok());
+            // kept as text without a word); one that does not read stays text, and the answer says how many of each. A field that
+            // starts with "+" or "-" and is not a number is a formula too, as Excel (and GridCraft's typing) takes it (review of item 78)
+            let signed = (f.starts_with('+') || f.starts_with('-')) && matches!(parse_input(&f, opts.date_system).value, Value::Text(_));
+            let formula = (opts.parse_values && opts.formulas && f.len() > 1 && (f.starts_with('=') || signed))
+                .then(|| gridcraft_formula::parse(f.strip_prefix('=').unwrap_or(&f)).is_ok());
             if formula == Some(true) {
                 formulas += 1;
                 sheet
@@ -271,10 +274,10 @@ pub fn read_csv_noted(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, Vec<
     wb.styles = styles;
     wb.sheets = vec![Arc::new(sheet)];
     if formulas > 0 {
-        notes.push(format!("{formulas} field(s) starting with \"=\" were entered as formulas, as Excel opens a CSV"));
+        notes.push(format!("{formulas} field(s) starting with \"=\", \"+\" or \"-\" were entered as formulas, as Excel opens a CSV"));
     }
     if not_formulas > 0 {
-        notes.push(format!("{not_formulas} field(s) starting with \"=\" do not read as formulas and were kept as text"));
+        notes.push(format!("{not_formulas} field(s) starting with \"=\", \"+\" or \"-\" do not read as formulas and were kept as text"));
     }
     if rows_cut {
         notes.push(format!("the file has more rows than a sheet holds ({MAX_ROWS}): the rows after it were not loaded"));

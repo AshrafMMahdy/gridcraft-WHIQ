@@ -20,22 +20,43 @@ pub(crate) struct HtmlCell {
 /// The cells of the first table in `html`, row by row; a cell spanning columns is followed by
 /// empty cells so positions line up with the tab-separated text. Empty when there is no table.
 pub(crate) fn table_cells(html: &str) -> Vec<Vec<HtmlCell>> {
-    let mut rows: Vec<Vec<HtmlCell>> = Vec::new();
+    read_table(html).rows
+}
+
+/// WHIQ (review of item 78): the first table of `html` with its spanned cells and how many tables the page holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct HtmlTable {
+    /// Row by row; a cell spanning columns or rows leaves empty cells where it reaches, so every row's cells stay in their columns
+    /// (a cell below a `rowspan` slid left into the spanned column).
+    pub rows: Vec<Vec<HtmlCell>>,
+    /// The spanned cells, (row, column, rows, columns), each more than one cell: Excel pastes them merged.
+    pub spans: Vec<(usize, usize, usize, usize)>,
+    /// The tables of the page at its top level (only the first is read).
+    pub tables: usize,
+    /// The cells spanning rows that still reach down (kept short as the rows are read).
+    down: Vec<(usize, usize, usize, usize)>,
+}
+
+/// The largest `rowspan` the HTML standard allows.
+const MAX_ROWSPAN: usize = 65_534;
+
+pub(crate) fn read_table(html: &str) -> HtmlTable {
+    let mut t = HtmlTable::default();
     // WHIQ (item 68): HTML larger than this process's memory budget is not read (the paste says so)
     if html.len() > crate::display::clipboard_budget() {
-        return rows;
+        return t;
     }
-    let mut cell: Option<(HtmlCell, usize)> = None;
-    let mut in_table = false;
+    let mut cell: Option<(HtmlCell, usize, usize)> = None;
+    let (mut in_table, mut done, mut depth) = (false, false, 0usize);
     let mut rest = html;
     while !rest.is_empty() {
         let Some(lt) = rest.find('<') else {
-            if let Some((c, _)) = cell.as_mut() {
+            if let Some((c, ..)) = cell.as_mut() {
                 c.text.push_str(rest);
             }
             break;
         };
-        if let Some((c, _)) = cell.as_mut() {
+        if let Some((c, ..)) = cell.as_mut() {
             c.text.push_str(rest.get(..lt).unwrap_or_default());
         }
         rest = rest.get(lt..).unwrap_or_default();
@@ -51,6 +72,24 @@ pub(crate) fn table_cells(html: &str) -> Vec<Vec<HtmlCell>> {
         let name_end = body.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(body.len());
         let name = body.get(..name_end).unwrap_or_default().to_ascii_lowercase();
         let attrs = body.get(name_end..).unwrap_or_default();
+        if done {
+            // after the first table only the page's other tables are counted
+            match (name.as_str(), closing) {
+                ("style" | "script", false) => {
+                    let end = format!("</{name}");
+                    rest = find_ci(rest, &end).and_then(|i| rest.get(i..)).unwrap_or_default();
+                }
+                ("table", false) => {
+                    if depth == 0 {
+                        t.tables += 1;
+                    }
+                    depth += 1;
+                }
+                ("table", true) => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            continue;
+        }
         match (name.as_str(), closing) {
             ("style" | "script", false) => {
                 // Raw text: skip to the closing tag.
@@ -62,51 +101,85 @@ pub(crate) fn table_cells(html: &str) -> Vec<Vec<HtmlCell>> {
                     break; // a nested table: the outer one is the clipboard grid, stop here
                 }
                 in_table = true;
+                t.tables += 1;
             }
             ("table", true) => {
-                finish(&mut rows, &mut cell);
-                if !rows.is_empty() {
-                    break;
-                }
+                finish(&mut t, &mut cell);
+                pad_row(&mut t);
                 in_table = false;
+                if !t.rows.is_empty() {
+                    done = true;
+                }
             }
             ("tr", false) if in_table => {
-                finish(&mut rows, &mut cell);
-                rows.push(Vec::new());
+                finish(&mut t, &mut cell);
+                pad_row(&mut t);
+                t.rows.push(Vec::new());
+                let r = t.rows.len() - 1;
+                t.down.retain(|&(sr, _, nr, _)| r < sr.saturating_add(nr));
             }
             ("td" | "th", false) if in_table => {
-                finish(&mut rows, &mut cell);
-                if rows.is_empty() {
-                    rows.push(Vec::new());
+                finish(&mut t, &mut cell);
+                if t.rows.is_empty() {
+                    t.rows.push(Vec::new());
                 }
                 let num = attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
                 let span = attr(attrs, "colspan").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_SPAN);
-                cell = Some((HtmlCell { text: String::new(), num }, span));
+                let rows = attr(attrs, "rowspan").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_ROWSPAN);
+                cell = Some((HtmlCell { text: String::new(), num }, span, rows));
             }
-            ("td" | "th", true) | ("tr", true) => finish(&mut rows, &mut cell),
+            ("td" | "th", true) | ("tr", true) => finish(&mut t, &mut cell),
             ("br", _) => {
-                if let Some((c, _)) = cell.as_mut() {
+                if let Some((c, ..)) = cell.as_mut() {
                     c.text.push(' ');
                 }
             }
             _ => {}
         }
     }
-    finish(&mut rows, &mut cell);
-    rows
+    finish(&mut t, &mut cell);
+    pad_row(&mut t);
+    t
 }
 
-/// Closes the open cell (if any) into the last row, decoding its text.
-fn finish(rows: &mut Vec<Vec<HtmlCell>>, cell: &mut Option<(HtmlCell, usize)>) {
-    let Some((mut c, span)) = cell.take() else { return };
-    c.text = decode(&c.text);
-    if rows.is_empty() {
-        rows.push(Vec::new());
+/// Whether column `c` of row `r` is covered by a cell above that spans rows down to it.
+fn covered(spans: &[(usize, usize, usize, usize)], r: usize, c: usize) -> bool {
+    spans.iter().any(|&(sr, sc, nr, nc)| sr < r && r < sr.saturating_add(nr) && sc <= c && c < sc.saturating_add(nc))
+}
+
+/// Fills the columns at the end of the last row that a cell above covers.
+fn pad_row(t: &mut HtmlTable) {
+    let r = t.rows.len().saturating_sub(1);
+    let HtmlTable { rows, down, .. } = t;
+    let Some(row) = rows.last_mut() else { return };
+    while row.len() < MAX_SPAN && covered(down, r, row.len()) {
+        row.push(HtmlCell::default());
     }
-    if let Some(row) = rows.last_mut() {
-        row.push(c);
-        let room = MAX_SPAN.saturating_sub(row.len());
-        row.extend(std::iter::repeat_n(HtmlCell::default(), span.saturating_sub(1).min(room)));
+}
+
+/// Closes the open cell (if any) into the last row, decoding its text: first the columns a cell above covers are left empty,
+/// then the cell, then the columns it spans.
+fn finish(t: &mut HtmlTable, cell: &mut Option<(HtmlCell, usize, usize)>) {
+    let Some((mut c, span, rows)) = cell.take() else { return };
+    c.text = decode(&c.text);
+    if t.rows.is_empty() {
+        t.rows.push(Vec::new());
+    }
+    let r = t.rows.len() - 1;
+    let HtmlTable { rows: all, spans, down, .. } = t;
+    let Some(row) = all.last_mut() else { return };
+    while row.len() < MAX_SPAN && covered(down, r, row.len()) {
+        row.push(HtmlCell::default());
+    }
+    let col = row.len();
+    row.push(c);
+    let span = span.min(MAX_SPAN.saturating_sub(col).max(1));
+    row.extend(std::iter::repeat_n(HtmlCell::default(), span.saturating_sub(1)));
+    if span > 1 || rows > 1 {
+        spans.push((r, col, rows, span));
+    }
+    if rows > 1 {
+        down.push((r, col, rows, span));
     }
 }
 

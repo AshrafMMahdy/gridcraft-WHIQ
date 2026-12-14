@@ -549,26 +549,22 @@ impl Session {
             .map(|o| o.iter().filter(|(k, v)| !v.is_null() && !documented(k)).map(|(k, _)| k.clone()).collect())
             .unwrap_or_default();
         let before = self.mark();
-        // WHIQ (item 78): a command that failed is checked too, and the unknown parameter named first, with the command's own
-        // answer after it: edit.paste {path} answered only "Nothing to paste." and `path` was never named
-        let r = self.execute_headless(id, params);
+        // (a command that fails has read only what it read before failing, so a real parameter it had not reached yet would be
+        // named unknown: this check is for a command that ran — review of item 78; a check before running needs every command's
+        // parameters declared, ledger item 83)
+        let r = self.execute_headless(id, params)?;
         let unread = cmd::unread(&keys);
         if unread.is_empty() {
-            return r;
+            return Ok(r);
         }
         if let Some(m) = before {
             self.rollback_to(m);
         }
         let list = unread.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
-        let also = match &r {
-            Err(EngineError::BadParams { msg, .. }) => format!(" (the command also answered: {msg})"),
-            Err(e) => format!(" (the command also answered: {e})"),
-            Ok(_) => String::new(),
-        };
         Err(EngineError::BadParams {
             cmd: id.to_string(),
             msg: format!(
-                "{list} {} not read by `{id}` (unknown or misspelt; list_commands gives its parameters); nothing was changed{also}",
+                "{list} {} not read by `{id}` (unknown or misspelt; list_commands gives its parameters); nothing was changed",
                 if unread.len() == 1 { "is" } else { "are" }
             ),
         })

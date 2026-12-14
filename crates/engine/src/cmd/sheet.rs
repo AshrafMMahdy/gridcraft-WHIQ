@@ -571,7 +571,9 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
 /// Insert Copied Cells / Insert Cut Cells: makes room at the destination, then pastes (or, for a
 /// cut, moves) the clipboard there, as one undo step.
 fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
-    let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
+    let Some(clip) = s.clipboard.clone() else {
+        return Err(bad("home.insertCopiedCells", "Nothing to paste: the clipboard is empty; copy cells first (edit.copy or edit.cut)"));
+    };
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(d.selection.current().start);

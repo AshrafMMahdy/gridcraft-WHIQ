@@ -861,6 +861,9 @@ fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     // WHIQ (item 78): the number format the CSV reader gave a cell (a date, a time, a percentage), kept as `open` keeps it: an ISO
     // date came in as its serial (46509) in General
     let mut formats: Vec<(u32, u32, String)> = Vec::new();
+    // (review of item 78: Excel's From Text/CSV loads values, so a field that would be read as a formula is kept as its text, and
+    // said; it was typed in as a formula, and one that was not a formula stopped the whole import)
+    let mut as_text = 0usize;
     // JSON array of objects → rows.
     let rows: Vec<Vec<Json>> =
         if text.trim_start().starts_with('[') {
@@ -884,7 +887,7 @@ fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
             let delim = str_param(p, "delimiter")
                 .and_then(|d| d.chars().next())
                 .unwrap_or(if text.lines().next().is_some_and(|l| l.contains('\t')) { '\t' } else { ',' });
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: delim as u8, ..Default::default() };
+            let opts = gridcraft_xlsx::CsvOptions { delimiter: delim as u8, formulas: false, ..Default::default() };
             let wb = gridcraft_xlsx::read_csv(&bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             let sh = wb.sheet(0).ok_or(EngineError::NoDocument)?;
             let Some(u) = sh.used_range() else { return Err(EngineError::Other("The file is empty.".into())) };
@@ -900,9 +903,9 @@ fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
                 .map(|r| {
                     (u.start.col..=u.end.col)
                         .map(|c| match sh.value(CellRef::new(r, c)) {
-                            // (item 78: the reader enters a formula field as a formula; it is typed in as one, as before)
-                            _ if sh.cell(CellRef::new(r, c)).is_some_and(|x| x.formula.is_some()) => {
-                                json!(sh.cell(CellRef::new(r, c)).and_then(|x| x.formula.as_ref()).map(|f| format!("={}", f.text)))
+                            Value::Text(t) if t.starts_with(['=', '+', '-', '\'']) => {
+                                as_text += usize::from(!t.starts_with('\''));
+                                json!(format!("'{t}"))
                             }
                             Value::Number(n) => json!(n),
                             Value::Bool(b) => json!(b),
@@ -939,7 +942,13 @@ fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(rows.len() as u32 - 1, w as u32 - 1));
     let _ = s.execute("insert.table", json!({"range": range.a1(), "header": true}));
     let _ = s.execute("home.autofitColumnWidth", json!({"cols": RangeRef::cols(0, w as u32 - 1).a1()}));
-    Ok(json!({"sheet": r["name"], "rows": rows.len(), "cols": w}))
+    let mut out = json!({"sheet": r["name"], "rows": rows.len(), "cols": w});
+    if as_text > 0 {
+        out["note"] = json!(format!(
+            "{as_text} field(s) starting with \"=\", \"+\" or \"-\" were kept as their text, as Excel's From Text/CSV loads values (open the file to have them calculated)"
+        ));
+    }
+    Ok(out)
 }
 
 fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
