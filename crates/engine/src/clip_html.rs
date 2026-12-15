@@ -4,7 +4,7 @@
 //! what each cell *shows* ("Rp10,000.00"), which en-US input parsing can't always turn back into a
 //! number. The HTML of the common sources also carries the underlying number as a cell attribute:
 //! `x:num="10000"` (Excel, Excel for the web) and `sdval="10000"` (LibreOffice Calc). Paste uses
-//! it to keep such cells numeric (#257). Only the table structure, the cell text and these two
+//! it to keep such cells numeric (#257). Only the page's text, its tables' structure and these two
 //! attributes are read; everything else in the markup is ignored.
 
 /// Widest `colspan` honoured (the sheet's column count).
@@ -17,13 +17,12 @@ pub(crate) struct HtmlCell {
     pub num: Option<f64>,
 }
 
-/// The cells of the first table in `html`, row by row; a cell spanning columns is followed by
-/// empty cells so positions line up with the tab-separated text. Empty when there is no table.
+/// The cells of `html`, row by row, as [`read_page`] reads them. Empty when the page holds no text.
 pub(crate) fn table_cells(html: &str) -> Vec<Vec<HtmlCell>> {
-    read_table(html).rows
+    read_page(html).rows
 }
 
-/// WHIQ (review of item 78): the first table of `html` with its spanned cells and how many tables the page holds.
+/// WHIQ (review of item 78): what a page pastes as, with its spanned cells.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct HtmlTable {
     /// Row by row; a cell spanning columns or rows leaves empty cells where it reaches, so every row's cells stay in their columns
@@ -31,8 +30,6 @@ pub(crate) struct HtmlTable {
     pub rows: Vec<Vec<HtmlCell>>,
     /// The spanned cells, (row, column, rows, columns), each more than one cell: Excel pastes them merged.
     pub spans: Vec<(usize, usize, usize, usize)>,
-    /// The tables of the page at its top level (only the first is read).
-    pub tables: usize,
     /// The cells spanning rows that still reach down (kept short as the rows are read).
     down: Vec<(usize, usize, usize, usize)>,
 }
@@ -40,26 +37,67 @@ pub(crate) struct HtmlTable {
 /// The largest `rowspan` the HTML standard allows.
 const MAX_ROWSPAN: usize = 65_534;
 
-pub(crate) fn read_table(html: &str) -> HtmlTable {
+/// Tags that end a block of text outside a table: what came before them is a row of its own.
+const BLOCKS: &[&str] = &[
+    "p",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "li",
+    "ul",
+    "ol",
+    "dl",
+    "dt",
+    "dd",
+    "blockquote",
+    "pre",
+    "hr",
+    "br",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "nav",
+    "aside",
+    "main",
+    "figure",
+    "figcaption",
+    "address",
+    "body",
+];
+
+/// WHIQ (owner, 2026-12-15, after item 78: "Excel would paste the whole page"): the whole page in order, as Excel pastes a web page —
+/// each block of text outside a table (a heading, a paragraph, a list item) a row of one cell, each table's rows as its grid, a
+/// table nested in a cell read as that cell's text. The page's title, scripts and styles are not read. (Only its first table was read,
+/// and the rest of the page left out.)
+pub(crate) fn read_page(html: &str) -> HtmlTable {
     let mut t = HtmlTable::default();
     // WHIQ (item 68): HTML larger than this process's memory budget is not read (the paste says so)
     if html.len() > crate::display::clipboard_budget() {
         return t;
     }
     let mut cell: Option<(HtmlCell, usize, usize)> = None;
-    let (mut in_table, mut done, mut depth) = (false, false, 0usize);
+    let mut block = String::new();
+    // tables open around the point read (1: a table of the page; more: a table nested in one of its cells), and where the table of
+    // the page began
+    let (mut depth, mut table_start) = (0usize, 0usize);
     let mut rest = html;
     while !rest.is_empty() {
-        let Some(lt) = rest.find('<') else {
-            if let Some((c, ..)) = cell.as_mut() {
-                c.text.push_str(rest);
-            }
-            break;
-        };
-        if let Some((c, ..)) = cell.as_mut() {
-            c.text.push_str(rest.get(..lt).unwrap_or_default());
+        let lt = rest.find('<').unwrap_or(rest.len());
+        let text = rest.get(..lt).unwrap_or_default();
+        match (depth, cell.as_mut()) {
+            (0, _) => block.push_str(text),
+            (_, Some((c, ..))) => c.text.push_str(text),
+            _ => {}
         }
         rest = rest.get(lt..).unwrap_or_default();
+        if rest.is_empty() {
+            break;
+        }
         if let Some(after) = rest.strip_prefix("<!--") {
             rest = after.find("-->").and_then(|e| after.get(e + 3..)).unwrap_or_default();
             continue;
@@ -72,55 +110,41 @@ pub(crate) fn read_table(html: &str) -> HtmlTable {
         let name_end = body.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(body.len());
         let name = body.get(..name_end).unwrap_or_default().to_ascii_lowercase();
         let attrs = body.get(name_end..).unwrap_or_default();
-        if done {
-            // after the first table only the page's other tables are counted
-            match (name.as_str(), closing) {
-                ("style" | "script", false) => {
-                    let end = format!("</{name}");
-                    rest = find_ci(rest, &end).and_then(|i| rest.get(i..)).unwrap_or_default();
-                }
-                ("table", false) => {
-                    if depth == 0 {
-                        t.tables += 1;
-                    }
-                    depth += 1;
-                }
-                ("table", true) => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            continue;
-        }
         match (name.as_str(), closing) {
-            ("style" | "script", false) => {
-                // Raw text: skip to the closing tag.
+            // (the head's other tags hold no text; `</head>` may be left out, so the head is not skipped as a whole)
+            ("style" | "script" | "title", false) => {
+                // Not the page's text: skip to the closing tag.
                 let end = format!("</{name}");
                 rest = find_ci(rest, &end).and_then(|i| rest.get(i..)).unwrap_or_default();
             }
             ("table", false) => {
-                if in_table {
-                    break; // a nested table: the outer one is the clipboard grid, stop here
-                }
-                in_table = true;
-                t.tables += 1;
-            }
-            ("table", true) => {
-                finish(&mut t, &mut cell);
-                pad_row(&mut t);
-                in_table = false;
-                if !t.rows.is_empty() {
-                    done = true;
+                depth += 1;
+                if depth == 1 {
+                    text_row(&mut t, &mut block);
+                    table_start = t.rows.len();
+                    t.down.clear();
+                } else if let Some((c, ..)) = cell.as_mut() {
+                    c.text.push(' ');
                 }
             }
-            ("tr", false) if in_table => {
+            ("table", true) if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    end_table(&mut t, &mut cell, table_start);
+                } else if let Some((c, ..)) = cell.as_mut() {
+                    c.text.push(' ');
+                }
+            }
+            ("tr", false) if depth == 1 => {
                 finish(&mut t, &mut cell);
                 pad_row(&mut t);
                 t.rows.push(Vec::new());
                 let r = t.rows.len() - 1;
                 t.down.retain(|&(sr, _, nr, _)| r < sr.saturating_add(nr));
             }
-            ("td" | "th", false) if in_table => {
+            ("td" | "th", false) if depth == 1 => {
                 finish(&mut t, &mut cell);
-                if t.rows.is_empty() {
+                if t.rows.len() == table_start {
                     t.rows.push(Vec::new());
                 }
                 let num = attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
@@ -128,18 +152,43 @@ pub(crate) fn read_table(html: &str) -> HtmlTable {
                 let rows = attr(attrs, "rowspan").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_ROWSPAN);
                 cell = Some((HtmlCell { text: String::new(), num }, span, rows));
             }
-            ("td" | "th", true) | ("tr", true) => finish(&mut t, &mut cell),
-            ("br", _) => {
+            ("td" | "th", true) | ("tr", true) if depth == 1 => finish(&mut t, &mut cell),
+            // inside a cell, a line break or a nested table's cell boundary is a space
+            ("br" | "td" | "th" | "tr" | "p" | "div" | "li", _) if depth > 0 => {
                 if let Some((c, ..)) = cell.as_mut() {
                     c.text.push(' ');
                 }
             }
+            (n, _) if depth == 0 && BLOCKS.contains(&n) => text_row(&mut t, &mut block),
             _ => {}
         }
     }
-    finish(&mut t, &mut cell);
-    pad_row(&mut t);
+    if depth > 0 {
+        end_table(&mut t, &mut cell, table_start);
+    }
+    text_row(&mut t, &mut block);
     t
+}
+
+/// A block of text read outside a table becomes a row of one cell (nothing when it holds only spaces).
+fn text_row(t: &mut HtmlTable, block: &mut String) {
+    let text = decode(block);
+    block.clear();
+    if !text.is_empty() {
+        t.rows.push(vec![HtmlCell { text, num: None }]);
+    }
+}
+
+/// The table of the page ends: its last cell closed, its last row filled, a cell spanning rows past its last row cut to it.
+fn end_table(t: &mut HtmlTable, cell: &mut Option<(HtmlCell, usize, usize)>, start: usize) {
+    finish(t, cell);
+    pad_row(t);
+    let end = t.rows.len();
+    for s in t.spans.iter_mut().filter(|s| s.0 >= start) {
+        s.2 = s.2.min(end - s.0);
+    }
+    t.spans.retain(|&(_, _, nr, nc)| nr > 1 || nc > 1);
+    t.down.clear();
 }
 
 /// Whether column `c` of row `r` is covered by a cell above that spans rows down to it.

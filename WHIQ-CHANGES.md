@@ -1329,3 +1329,6 @@ Review fixes (blind review, item 68):
   CSV takes "+" and "-" formulas as Excel does. Format Painter keeps an earlier pick-up when a paste is refused, and `sticky` with a
   paste keeps or ends sticky mode. Argument errors name the tool as the agent called it; `max_pixels` is refused under its own name; a
   web archive (.mht) is refused naming the way.
+- (owner, 2026-12-15) Paste of a web page (`html`, or `path` to one) pastes the whole page in order, as Excel does: each heading,
+  paragraph or list item a row in the first column, every table in its own rows (merged cells merged, numbers kept), a table nested in
+  a cell as that cell's text; its title, scripts and styles are not pasted. Only its first table was pasted, the rest said.

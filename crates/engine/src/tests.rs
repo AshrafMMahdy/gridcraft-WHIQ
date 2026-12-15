@@ -3745,8 +3745,11 @@ fn html_alone_pastes_its_tables_cells() {
     // a tab inside a cell stays in that cell
     assert!(get(&mut s, "B3").as_str().is_some_and(|t| t.starts_with('a') && t.ends_with('b')), "{}", get(&mut s, "B3"));
     assert_eq!(get(&mut s, "C3"), serde_json::Value::Null);
-    let e = s.execute("edit.paste", json!({"html": "<p>no table</p>"})).unwrap_err().to_string();
-    assert!(e.contains("holds no table"), "{e}");
+    // text without a table pastes as its text, as Excel pastes it (owner, 2026-12-15); a page of nothing is refused
+    s.execute("edit.paste", json!({"html": "<p>no table</p>", "at": "F1"})).unwrap();
+    assert_eq!(get(&mut s, "F1"), json!("no table"));
+    let e = s.execute("edit.paste", json!({"html": "<p> </p>"})).unwrap_err().to_string();
+    assert!(e.contains("holds no text and no table"), "{e}");
 }
 
 #[test]
@@ -3940,11 +3943,35 @@ fn a_pasted_file_is_decoded_and_its_spans_kept() {
     assert_eq!(text(&s, "C12"), Value::number(3.2));
     assert_eq!(r["merged"], json!(["A11:A12"]), "{r}");
     assert!(s.doc().unwrap().wb.active().unwrap().merges.contains(&RangeRef::parse("A11:A12").unwrap()));
-    // two tables: the first pasted, said
+    // a whole page, as Excel pastes it (owner, 2026-12-15): its text in rows, every table in its own rows, in order; a table nested
+    // in a cell is that cell's text; the head and scripts are not pasted
     let f = dir.join("two.html");
-    std::fs::write(&f, "<h1>Bill</h1><table><tr><td>a</td></tr></table><p>then</p><table><tr><td>b</td></tr></table>").unwrap();
+    std::fs::write(
+        &f,
+        "<html><head><title>T</title><style>td{}</style></head><body><h1>Bill No. 3</h1><table><tr><td>a</td><td>1</td></tr></table>\
+         <p>then &amp; after</p><ul><li>one</li><li>two</li></ul><table><tr><td rowspan=3>b</td><td><table><tr><td>in</td><td>ner</td></tr></table></td></tr>\
+         <tr><td>c</td></tr></table><script>x()</script>end</body></html>",
+    )
+    .unwrap();
     let r = s.execute_headless_all_read("edit.paste", json!({"path": f.to_str().unwrap(), "at": "H1"})).unwrap();
-    assert!(r["note"].as_str().is_some_and(|n| n.contains("holds 2 tables")), "{r}");
+    assert_eq!(r["rows"], 8, "{r}");
+    // a head left open (HTML allows it) does not hide the page
+    let g = dir.join("open-head.html");
+    std::fs::write(&g, "<html><head><meta charset=utf-8><title>T</title><body><p>Rates</p><table><tr><td>x</td></tr></table>").unwrap();
+    s.execute_headless_all_read("edit.paste", json!({"path": g.to_str().unwrap(), "at": "M1"})).unwrap();
+    assert_eq!((text(&s, "M1"), text(&s, "M2")), (Value::text("Rates"), Value::text("x")));
+    let col = |s: &Session, c: &str| (1..=8).map(|i| text(s, &format!("{c}{i}"))).collect::<Vec<_>>();
+    let t = |x: &str| Value::text(x);
+    assert_eq!(
+        col(&s, "H"),
+        vec![t("Bill No. 3"), t("a"), t("then & after"), t("one"), t("two"), t("b"), Value::Empty, t("end")],
+        "the page's text and tables in order"
+    );
+    assert_eq!(text(&s, "I2"), Value::number(1.0));
+    assert_eq!(text(&s, "I6"), t("in ner"));
+    assert_eq!(text(&s, "I7"), t("c"));
+    // the rowspan of 3 is cut to its table's two rows (it ran into the text after it)
+    assert!(r["merged"].as_array().is_some_and(|m| m.contains(&json!("H6:H7"))), "{r}");
     let e = s.execute_headless_all_read("edit.paste", json!({"path": "page.mht"})).unwrap_err().to_string();
     assert!(e.contains("save it as a web page"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);

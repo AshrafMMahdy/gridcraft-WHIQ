@@ -1096,8 +1096,8 @@ fn paste(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return paste_text(s, p, text);
     }
-    // WHIQ (item 68): HTML alone (a web page's table, sent without its text) is pasted from its table's cells, as Excel pastes
-    // HTML (it went to our own clipboard, or "Nothing to paste.")
+    // WHIQ (item 68): HTML alone (a web page, sent without its text) is pasted from its cells, as Excel pastes HTML (it went to our
+    // own clipboard, or "Nothing to paste."); the whole page, its text and every table in order (owner, 2026-12-15)
     if str_param(p, "text").is_none()
         && let Some(html) = str_param(p, "html")
     {
@@ -1108,7 +1108,7 @@ fn paste(s: &mut Session, p: &Json) -> Result<Json> {
                 if html.len() > crate::display::clipboard_budget() {
                     "the HTML is larger than this process's memory budget (--max-memory-mb), so it was not read; nothing was pasted"
                 } else {
-                    "the HTML holds no table, so nothing was pasted: send the cells as `text` (tab-separated)"
+                    "the HTML holds no text and no table, so nothing was pasted"
                 },
             ));
         }
@@ -1132,7 +1132,7 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let rows: Vec<Vec<String>> = parse_tsv(text);
     // The HTML flavour, when the host passed it: the number behind each cell's shown text, and (review of item 78) its merged
     // cells, merged again as Excel pastes them, when its table is the one pasted (as many rows)
-    let table = str_param(p, "html").map(crate::clip_html::read_table).unwrap_or_default();
+    let table = str_param(p, "html").map(crate::clip_html::read_page).unwrap_or_default();
     let spans: Vec<RangeRef> = if table.rows.len() == rows.len() {
         table
             .spans
@@ -1183,13 +1183,6 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let mut out = json!({"rows": h, "cols": w});
     if !spans.is_empty() {
         out["merged"] = json!(spans.iter().map(RangeRef::a1).collect::<Vec<_>>());
-    }
-    // (review of item 78: a page of several tables pasted its first without a word)
-    if table.tables > 1 {
-        out["note"] = json!(format!(
-            "the page holds {} tables; the first was pasted (save the one you want on its own, or paste its cells as `text`)",
-            table.tables
-        ));
     }
     // WHIQ (item 68): HTML too large to read is said (the numbers it records were not taken, without a word)
     if str_param(p, "html").is_some_and(|t| t.len() > crate::display::clipboard_budget()) {
