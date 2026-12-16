@@ -296,6 +296,8 @@ pub struct Session {
     /// WHIQ (item 76): about how much memory the journal holds ([`pressure::json_bytes`]), counted with the open workbook's
     /// cells against their share of the memory budget.
     pub journal_bytes: u64,
+    /// WHIQ (item 76): the journal's first trim was said (it is said once a session).
+    pub journal_trim_said: bool,
 }
 
 /// What the calculator reaches through the engine, set before any workbook is opened or
@@ -371,6 +373,9 @@ impl Session {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
         let mut before = self.mark();
+        // WHIQ (item 76): what the open workbook's cells hold, for the commands' room ([`pressure::room_bytes`]) — set here, on the
+        // thread and for the session that runs the command
+        pressure::set_held(self.docs.get(self.active).map_or(0, DocState::resident_bytes));
         let params = if params.is_null() { Json::Object(Default::default()) } else { params };
         // WHIQ: a sheet that cannot fit in the memory budget by itself is refused with the numbers.
         if let Some(e) = self.sheet_too_large_for(id, &params) {

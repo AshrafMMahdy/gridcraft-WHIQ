@@ -17,18 +17,22 @@ fn the_memory_budget_bounds_cells_in_words_and_whole_columns_take_a_format() {
     gridcraft_core::memory::set_budget(64 << 20);
     let most = gridcraft_engine::pressure::max_cells();
     let held = gridcraft_engine::pressure::held_bytes();
-    assert!(held > 0, "the cells and the journal are counted");
-    assert_eq!(most, ((32 << 20) - held) / gridcraft_model::CELL_BYTES, "what still fits of the open workbook's half of the budget");
+    assert!(held > 0, "the cells are counted");
+    assert_eq!(most, ((64 << 20) - held) / 2 / gridcraft_model::CELL_BYTES, "half of what the cells leave free of the budget");
+    let c = gridcraft_engine::pressure::count;
     // a fill past it: refused in words, naming the cells, what fits and the budget, and the way to do it in parts
     let e = s.execute("range.fill", json!({"range": "A1:Z100000", "input": "1"})).unwrap_err().to_string();
     assert!(
-        e.contains("2600000 cells") && e.contains(&format!("{most} more fit now")) && e.contains("64 MB memory budget") && e.contains("in parts"),
+        e.contains("2,600,000 cells")
+            && e.contains(&format!("{} more fit now", c(most)))
+            && e.contains("64 MB memory budget")
+            && e.contains("in parts"),
         "{e}"
     );
     // every area of the command together: two areas each under it, together past it, are refused before either is filled
     let half = most / 2 + 10;
     let e = s.execute("range.fill", json!({"range": format!("A1:A{half},C1:C{half}"), "input": "1"})).unwrap_err().to_string();
-    assert!(e.contains(&format!("{} cells", 2 * half)), "{e}");
+    assert!(e.contains(&format!("{} cells", c(2 * half))), "{e}");
     assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A2").unwrap()).is_none(), "nothing was filled");
     // Format Painter: a refusal past the budget leaves the earlier pick-up as it was (review of item 78)
     s.execute_headless_all_read("edit.formatPainter", json!({"range": "B5", "sticky": true})).unwrap();
@@ -97,7 +101,10 @@ fn whole_columns_painted_as_excel_does() {
     assert!(e.contains("do not fit from D5") && e.contains("whole columns go on whole columns"), "{e}");
     let r = s.execute_headless_all_read("edit.formatPainter", json!({"apply": "D1"})).unwrap();
     assert_eq!(r["applied"], json!("Sheet1!D:D"), "from row 1 the whole column fits: {r}");
-    // the whole sheet painted from one row: what it holds and its formatted rows, not every position
+    // the whole sheet painted from one row: the rows with their own format take it as their own (no cell per column), as formatting
+    // the whole sheet does
+    let held_before = d(&s).active().unwrap().cells.len();
     s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "A1:XFD1048576"})).unwrap();
-    assert!(bold(&s, "XFD7") && bold(&s, "Z1048576"));
+    assert!(bold(&s, "XFD7") && bold(&s, "Z1048576") && !italic(&s, "Q7"), "row 7's own format is the painted one");
+    assert_eq!(d(&s).active().unwrap().cells.len(), held_before, "no crossing cells written");
 }

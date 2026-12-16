@@ -4050,6 +4050,7 @@ fn item_76_limits_are_refused_in_words_or_gone() {
     s.execute("selection.set", json!({"range": "A1:XFD1048576"})).unwrap();
     let r = s.execute("edit.goToSpecial", json!({"kind": "constants"})).unwrap();
     assert_eq!(r["count"], json!(2_506), "H's 2,500 and the chart data in D1:E3");
+    s.execute("selection.set", json!({"range": "A1:XFD1048576"})).unwrap();
     let r = s.execute("edit.goToSpecial", json!({"kind": "blanks"})).unwrap();
     assert_eq!(r["count"], json!(5 * 4_999 - 2_506), "the blanks within the used range D1:H4999, not the whole sheet");
     // a scenario summary of more than 255 result cells (255 was refused), and more than 255 sources consolidated
@@ -4061,6 +4062,21 @@ fn item_76_limits_are_refused_in_words_or_gone() {
     s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
     s.execute("data.consolidate", json!({"sources": sources, "destination": "M1"})).expect("300 sources");
     // Excel's own ranges are refused in words, never clamped: a trendline's order, a header's length, a PivotTable style
+    // Go To Special finds notes, rules and visible cells on empty cells too, as ranges (they were cut to the used range)
+    s.execute("home.insertSheet", json!({"name": "G"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "B2", "text": "here"})).unwrap();
+    s.execute("data.validation", json!({"range": "B5:B10", "type": "list", "source": "a,b"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:C10"})).unwrap();
+    let r = s.execute("edit.goToSpecial", json!({"kind": "notes"})).unwrap();
+    assert_eq!(r["selection"], json!("B2"), "{r}");
+    let r = s.execute("edit.goToSpecial", json!({"kind": "dataValidation"})).unwrap();
+    assert_eq!(r["selection"], json!("B5:B10"), "{r}");
+    s.execute("home.hideColumns", json!({"range": "B:B"})).unwrap();
+    s.execute("selection.set", json!({"range": "A:C"})).unwrap();
+    let r = s.execute("edit.goToSpecial", json!({"kind": "visible"})).unwrap();
+    assert_eq!(r["count"], json!(2 * 1_048_576), "whole visible columns A and C: {r}");
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
     let e = s.execute("pageLayout.headerFooter", json!({"header": "x".repeat(256)})).unwrap_err().to_string();
     assert!(e.contains("at most 255 characters") && e.contains("256"), "{e}");
     assert!(s.execute("pageLayout.headerFooter", json!({"header": "x".repeat(255)})).is_ok());

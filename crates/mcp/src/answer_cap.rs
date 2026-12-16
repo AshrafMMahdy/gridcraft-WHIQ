@@ -85,6 +85,7 @@ fn escaped_units(c: char) -> usize {
 }
 
 /// A UTC stamp for the file name (yyyymmdd-hhmmss), from the system clock.
+#[allow(clippy::disallowed_methods)] // the MCP server is native only (never wasm), as runtime.rs
 fn stamp() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);

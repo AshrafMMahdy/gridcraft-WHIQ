@@ -189,6 +189,10 @@ fn exec(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {
             eprintln!("Warning: {warning}");
         }
     }
+    // WHIQ (item 76): what memory pressure did between commands (the journal let go, a sheet kept in memory) is said
+    for note in s.take_memory_notes() {
+        eprintln!("Warning: {note}");
+    }
     r
 }
 

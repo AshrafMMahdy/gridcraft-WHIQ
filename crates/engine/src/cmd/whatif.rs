@@ -12,7 +12,7 @@ use gridcraft_calc::Calc;
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{CalcMode, Cell, DefinedName, Sheet, StyleId, Workbook};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value as Json, json};
+use serde_json::{json, Value as Json};
 
 use super::*;
 
@@ -249,7 +249,14 @@ pub(crate) fn seek(x0: f64, f: &mut dyn FnMut(f64) -> f64, max_iter: u32, tol: f
             *best = (x, fx);
         }
     };
-    let done = |best: &(f64, f64), it: u32| Seek { x: best.0, fx: best.1, iterations: it, converged: best.1.is_finite() && best.1.abs() <= tol, tol, max_iter };
+    let done = |best: &(f64, f64), it: u32| Seek {
+        x: best.0,
+        fx: best.1,
+        iterations: it,
+        converged: best.1.is_finite() && best.1.abs() <= tol,
+        tol,
+        max_iter,
+    };
     if f0.is_finite() && f0.abs() <= tol {
         return done(&best, 0);
     }
@@ -273,7 +280,11 @@ pub(crate) fn seek(x0: f64, f: &mut dyn FnMut(f64) -> f64, max_iter: u32, tol: f
         let next = match bracket {
             Some((lo, _, hi, _)) => {
                 let (a, b) = (lo.min(hi), lo.max(hi));
-                if slow >= 2 || !(secant > a && secant < b) { (lo + hi) / 2.0 } else { secant }
+                if slow >= 2 || !(secant > a && secant < b) {
+                    (lo + hi) / 2.0
+                } else {
+                    secant
+                }
             }
             None => {
                 let span = (xb - xa).abs().max(f64::MIN_POSITIVE);
@@ -663,9 +674,13 @@ fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
 fn data_table(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.dataTable";
     let (si, r) = range_arg(s, p, "range", CMD)?;
-    let row_in = if any_param(p, "rowInput").and_then(Json::as_str).is_some_and(|t| !t.is_empty()) { Some(cell_arg(s, p, "rowInput", CMD)?) } else { None };
-    let col_in =
-        if any_param(p, "columnInput").and_then(Json::as_str).is_some_and(|t| !t.is_empty()) { Some(cell_arg(s, p, "columnInput", CMD)?) } else { None };
+    let row_in =
+        if any_param(p, "rowInput").and_then(Json::as_str).is_some_and(|t| !t.is_empty()) { Some(cell_arg(s, p, "rowInput", CMD)?) } else { None };
+    let col_in = if any_param(p, "columnInput").and_then(Json::as_str).is_some_and(|t| !t.is_empty()) {
+        Some(cell_arg(s, p, "columnInput", CMD)?)
+    } else {
+        None
+    };
     if row_in.is_none() && col_in.is_none() {
         return Err(bad(CMD, "give `rowInput`, `columnInput` or both"));
     }
@@ -831,7 +846,11 @@ fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     let (csi, crit) = range_arg(s, p, "criteria", CMD)?;
     // WHIQ (item 76): bounded by the memory budget, said in words (it was "too large" past 50,000,000 list cells, or a criteria range
     // past 1,024 columns or 10,000 rows)
-    crate::pressure::cells_fit_or(list.count().saturating_add(crit.count()), &format!("filtering {}", list.a1()), "filter the rows that hold data, or in parts")?;
+    crate::pressure::cells_fit_or(
+        list.count().saturating_add(crit.count()),
+        &format!("filtering {}", list.a1()),
+        "filter the rows that hold data, or in parts",
+    )?;
     let wb = &d.wb;
     let sh = wb.sheet(si).ok_or(EngineError::NoDocument)?;
     let csh = wb.sheet(csi).ok_or(EngineError::NoDocument)?;
@@ -1043,14 +1062,14 @@ fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     let mut col_label: HashMap<Key, String> = HashMap::new();
     let mut aggs: HashMap<(usize, usize), Agg> = HashMap::new();
     let mut total: u64 = 0;
-    let index_of = |keys: &mut Vec<Key>, k: Key| -> usize {
-        match keys.iter().position(|x| *x == k) {
-            Some(i) => i,
-            None => {
-                keys.push(k);
-                keys.len() - 1
-            }
-        }
+    // (each key found through an index: a search of the list for every row took time quadratic in the rows)
+    let mut row_index: HashMap<Key, usize> = HashMap::new();
+    let mut col_index: HashMap<Key, usize> = HashMap::new();
+    let index_of = |keys: &mut Vec<Key>, index: &mut HashMap<Key, usize>, k: Key| -> usize {
+        *index.entry(k.clone()).or_insert_with(|| {
+            keys.push(k);
+            keys.len() - 1
+        })
     };
     // WHIQ (item 76): any number of sources of any size the memory budget holds, said in words before any is read (255 sources
     // and 5,000,000 cells were refused)
@@ -1081,7 +1100,7 @@ fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             } else {
                 Key::Pos(col - c0)
             };
-            cols.push((col, index_of(&mut col_keys, k)));
+            cols.push((col, index_of(&mut col_keys, &mut col_index, k)));
         }
         for row in r0..=r.end.row {
             let k = if left {
@@ -1095,7 +1114,8 @@ fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             } else {
                 Key::Pos(row - r0)
             };
-            let ri = index_of(&mut row_keys, k);
+            gridcraft_core::cancel::checkpoint();
+            let ri = index_of(&mut row_keys, &mut row_index, k);
             for (col, ci) in &cols {
                 aggs.entry((ri, *ci)).or_default().add(&sh.value(CellRef::new(row, *col)));
             }

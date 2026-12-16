@@ -275,7 +275,7 @@ fn with_thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -748,10 +748,10 @@ pub(super) fn go_to(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "edit.goToSpecial";
     let kind = str_param(p, "kind").unwrap_or("blanks");
     let d = s.doc()?;
     let Some(sheet) = d.wb.active() else { return Err(EngineError::NoDocument) };
-    let scope = if d.selection.is_single_cell() { sheet.used_range().unwrap_or(RangeRef::cell(d.selection.active)) } else { d.selection.bounds() };
     if kind == "lastCell" {
         let c = sheet.used_range().map(|r| r.end).unwrap_or_default();
         return selection_set(s, &json!({"cell": c.a1()}));
@@ -759,85 +759,125 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     if kind == "currentRegion" {
         return select_region(s, &json!({}));
     }
-    // WHIQ (item 76): any scope (it was "range too large" past 4,000,000 cells). As Excel, it looks within the used range; the
-    // kinds that need something held (a value, a formula, a note, a rule) look at what is held there, not at every position, so a
-    // whole sheet selected costs what the sheet holds. What is selected is bounded by the memory budget and said in words.
-    let Some(scope) = sheet.used_range().and_then(|u| u.intersection(&scope)) else {
-        return Err(EngineError::Other("No cells were found.".into()));
-    };
-    let most = crate::pressure::max_cells();
+    // WHIQ (item 76): any scope (it was "range too large" past 4,000,000 cells), as Excel: one cell selected looks at the whole sheet,
+    // a selection at each of its areas. The kinds that need a value look at what is held within the used range (a whole sheet costs
+    // what it holds); notes, rules and visible cells are found as ranges, empty cells included. What is selected is bounded by the
+    // memory it takes and said in words.
+    let single = d.selection.is_single_cell();
+    let whole = RangeRef::new(CellRef::new(0, 0), CellRef::new(gridcraft_core::MAX_ROWS - 1, gridcraft_core::MAX_COLS - 1));
+    let areas: Vec<RangeRef> = if single { vec![whole] } else { d.selection.ranges.clone() };
+    let used = sheet.used_range();
+    let held_areas: Vec<RangeRef> = areas.iter().filter_map(|a| used.and_then(|u| u.intersection(a))).collect();
     let mut hits: Vec<CellRef> = Vec::new();
-    let mut add = |hits: &mut Vec<CellRef>, c: CellRef| -> Result<()> {
-        if hits.len() as u64 >= most {
+    let mut found: Vec<RangeRef> = Vec::new();
+    // a hit is held as a cell position until the areas are made: 16 bytes each, within what a command may take
+    let most = crate::pressure::room_bytes() / 16;
+    let full = |n: usize| -> Result<()> {
+        if n as u64 > most {
             return Err(EngineError::Other(crate::pressure::past_cells(
-                &format!("selecting the {kind} cells of {} finds more than {most} cells", scope.a1()),
+                &format!("selecting the cells with {kind} finds more than {} cells", crate::pressure::count(most)),
                 "look in a smaller range",
             )));
-        }
-        hits.push(c);
-        Ok(())
-    };
-    let in_rules = |ranges: &mut dyn Iterator<Item = &RangeRef>,
-                    hits: &mut Vec<CellRef>,
-                    add: &mut dyn FnMut(&mut Vec<CellRef>, CellRef) -> Result<()>|
-     -> Result<()> {
-        for r in ranges.filter_map(|r| r.intersection(&scope)) {
-            for c in r.iter() {
-                gridcraft_core::cancel::checkpoint();
-                add(hits, c)?;
-            }
         }
         Ok(())
     };
     match kind {
         "constants" | "formulas" | "errors" | "numbers" | "text" => {
-            let spilled = sheet.spill.keys().filter(|c| scope.contains(**c) && sheet.cell(**c).is_none()).copied();
-            let held: Vec<CellRef> = sheet.cells.iter_range(scope).map(|(c, _)| c).chain(spilled).collect();
-            for c in held {
-                let cell = sheet.cell(c);
-                let v = sheet.value(c);
-                let ok = match kind {
-                    "constants" => cell.is_some_and(|x| x.formula.is_none() && !x.value.is_empty()),
-                    "formulas" => cell.is_some_and(|x| x.formula.is_some()),
-                    "errors" => v.is_error(),
-                    "numbers" => v.is_number(),
-                    _ => v.is_text(),
-                };
-                if ok {
-                    add(&mut hits, c)?;
+            for area in &held_areas {
+                let spilled = sheet.spill.keys().filter(|c| area.contains(**c) && sheet.cell(**c).is_none()).copied();
+                let held: Vec<CellRef> = sheet.cells.iter_range(*area).map(|(c, _)| c).chain(spilled).collect();
+                for c in held {
+                    let cell = sheet.cell(c);
+                    let v = sheet.value(c);
+                    let ok = match kind {
+                        "constants" => cell.is_some_and(|x| x.formula.is_none() && !x.value.is_empty()),
+                        "formulas" => cell.is_some_and(|x| x.formula.is_some()),
+                        "errors" => v.is_error(),
+                        "numbers" => v.is_number(),
+                        _ => v.is_text(),
+                    };
+                    if ok {
+                        hits.push(c);
+                        full(hits.len())?;
+                    }
+                }
+            }
+        }
+        "blanks" => {
+            for area in &held_areas {
+                for c in area.iter() {
+                    if c.col == area.start.col {
+                        gridcraft_core::cancel::checkpoint();
+                    }
+                    if sheet.value(c).is_empty() {
+                        hits.push(c);
+                        full(hits.len())?;
+                    }
                 }
             }
         }
         "comments" | "notes" => {
-            for c in sheet.comments.keys().filter(|c| scope.contains(**c)) {
-                add(&mut hits, *c)?;
+            hits.extend(sheet.comments.keys().filter(|c| areas.iter().any(|a| a.contains(**c))).copied());
+            full(hits.len())?;
+        }
+        "conditionalFormats" | "dataValidation" => {
+            let rules: Vec<RangeRef> = if kind == "conditionalFormats" {
+                sheet.cond_formats.iter().flat_map(|cf| cf.ranges.iter().copied()).collect()
+            } else {
+                sheet.validations.iter().flat_map(|dv| dv.ranges.iter().copied()).collect()
+            };
+            for r in rules {
+                for a in &areas {
+                    if let Some(x) = r.intersection(a)
+                        && !found.contains(&x)
+                    {
+                        found.push(x);
+                    }
+                }
             }
         }
-        "conditionalFormats" => in_rules(&mut sheet.cond_formats.iter().flat_map(|cf| cf.ranges.iter()), &mut hits, &mut add)?,
-        "dataValidation" => in_rules(&mut sheet.validations.iter().flat_map(|dv| dv.ranges.iter()), &mut hits, &mut add)?,
-        "blanks" | "visible" => {
-            for c in scope.iter() {
-                if c.col == scope.start.col {
-                    gridcraft_core::cancel::checkpoint();
-                }
-                let ok = if kind == "blanks" { sheet.value(c).is_empty() } else { !sheet.is_row_hidden(c.row) && !sheet.is_col_hidden(c.col) };
-                if ok {
-                    add(&mut hits, c)?;
+        "visible" => {
+            // the runs of visible rows and of visible columns in each area, crossed: ranges, not cells (one cell selected: the used range)
+            let scopes: Vec<RangeRef> = if single { used.into_iter().collect() } else { areas.clone() };
+            for a in &scopes {
+                let runs = |lo: u32, hi: u32, hidden: &dyn Fn(u32) -> bool| -> Vec<(u32, u32)> {
+                    let mut out: Vec<(u32, u32)> = Vec::new();
+                    for i in lo..=hi {
+                        if hidden(i) {
+                            continue;
+                        }
+                        match out.last_mut() {
+                            Some(last) if last.1 + 1 == i => last.1 = i,
+                            _ => out.push((i, i)),
+                        }
+                    }
+                    out
+                };
+                let rows = runs(a.start.row, a.end.row, &|r| sheet.is_row_hidden(r));
+                let cols = runs(a.start.col, a.end.col, &|c| sheet.is_col_hidden(c));
+                for (r0, r1) in &rows {
+                    for (c0, c1) in &cols {
+                        found.push(RangeRef::new(CellRef::new(*r0, *c0), CellRef::new(*r1, *c1)));
+                        full(found.len())?;
+                    }
                 }
             }
         }
-        _ => return Err(bad("edit.goToSpecial", format!("unknown kind `{kind}`"))),
+        _ => return Err(bad(CMD, format!("unknown kind `{kind}`"))),
     }
-    // Row by row, as Excel lists them; a cell in two rules once.
+    // Row by row, as Excel lists them; a cell found twice once.
     hits.sort_unstable_by_key(|c| (c.row, c.col));
     hits.dedup();
-    if hits.is_empty() {
+    let mut ranges = coalesce(&hits);
+    ranges.extend(found);
+    if ranges.is_empty() {
         return Err(EngineError::Other("No cells were found.".into()));
     }
-    let ranges = coalesce(&hits);
+    let count: u64 = ranges.iter().map(|r| r.count()).sum();
+    let first = ranges.iter().map(|r| r.start).min_by_key(|c| (c.row, c.col)).unwrap_or_default();
     let d = s.doc_mut()?;
-    d.selection = crate::Selection { active: hits[0], anchor: hits[0], ranges };
-    Ok(json!({"selection": d.selection.a1(), "count": hits.len()}))
+    d.selection = crate::Selection { active: first, anchor: first, ranges };
+    Ok(json!({"selection": d.selection.a1(), "count": count}))
 }
 
 /// Merges cells into vertical runs per column (a compact multi-area selection).
@@ -2124,11 +2164,40 @@ Apply them to the same shape higher up or further left{}",
             };
             let dest_sh = cx.wb.sheet(dest_sheet).ok_or(EngineError::NoDocument)?;
             let dest_held = held_by_line(dest_sh, dest);
-            let mut crossing: BTreeSet<u32> = crossing_styled(dest_sh).into_iter().collect();
-            let src_held = if whole_src { held_by_line(src_sheet, src) } else { HashMap::new() };
-            if whole_src {
-                crossing.extend(crossing_styled(src_sheet));
+            // The whole sheet painted: the crossing rows (columns) take the format as their own, as formatting the whole sheet does —
+            // from the one row (column) picked up, or each from its own line when the whole sheet was picked up — not a cell per line.
+            let whole_sheet = dest.is_full_rows() && dest.is_full_cols();
+            let mut crossing: BTreeSet<u32> = BTreeSet::new();
+            if whole_sheet && (!whole_src || (src.is_full_rows() && src.is_full_cols())) {
+                let lines: Vec<u32> =
+                    crossing_styled(dest_sh).into_iter().chain(if whole_src { crossing_styled(src_sheet) } else { Vec::new() }).collect();
+                for l in lines {
+                    let st = if whole_src {
+                        (if lines_cols { src_sheet.rows.get(&l) } else { src_sheet.cols.get(&l) }).and_then(|i| i.style)
+                    } else {
+                        Some(src_sheet.style_id(CellRef::new(src.start.row, src.start.col)))
+                    };
+                    let st = st.map(|st| if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) });
+                    let sh = cx.sheet_mut(dest_sheet)?;
+                    let map = if lines_cols { &mut sh.rows } else { &mut sh.cols };
+                    match st {
+                        Some(st) => map.entry(l).or_default().style = Some(st),
+                        None => {
+                            if let Some(i) = map.get_mut(&l) {
+                                i.style = None;
+                            }
+                        }
+                    }
+                }
+            } else {
+                crossing.extend(crossing_styled(dest_sh));
+                if whole_src {
+                    crossing.extend(crossing_styled(src_sheet));
+                }
             }
+            let dest_sh = cx.wb.sheet(dest_sheet).ok_or(EngineError::NoDocument)?;
+            let dest_held = if whole_sheet { held_by_line(dest_sh, dest) } else { dest_held };
+            let src_held = if whole_src { held_by_line(src_sheet, src) } else { HashMap::new() };
             let most = crate::pressure::max_cells();
             let mut written: u64 = 0;
             for line in first..=last {

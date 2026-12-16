@@ -613,5 +613,5 @@ stops it, the workbook as it was before it); server_status always answers. A sav
 becomes OLD_<name> (overwrite: true replaces it). A long answer is paged (`continue_from`) or kept whole in a file it names. \
 `documents_touched` in an answer says which workbooks the call opened, closed, saved or changed. Edits, fills, formats and \
 searches have no fixed cell count: what one holds or writes at once is bounded by this process's memory budget (server_status \
-gives it; a cell takes about 105 bytes), and past it the command is refused in words with the way to do it in parts. The few \
+gives `memory.cells_one_command_may_add`), and past it the command is refused in words with the way to do it in parts. The few \
 fixed windows (a preview's rows and columns, a PivotChart's points) say their number in their tool's description.";

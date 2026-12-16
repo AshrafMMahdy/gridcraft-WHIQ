@@ -16,29 +16,51 @@ use serde_json::Value as Json;
 
 use crate::{DocState, EngineError, Session};
 
-/// What the cells of one open workbook may take: half the process's memory budget (the rest is
-/// for the calculation graph, the undo steps and the commands themselves).
+/// What the cells of one open workbook may take before the sheets not in use leave memory: half the process's memory budget.
 pub fn share() -> u64 {
     gridcraft_core::memory::budget() / 2
 }
 
 thread_local! {
-    /// What the open workbook's cells and the journal held when the last command ended ([`Session::relieve_memory`]), on the
-    /// thread that runs the session's commands.
+    /// What the open workbook's cells hold, set when a command starts and when it ends ([`Session::execute`]), on the thread that
+    /// runs the command.
     static HELD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// About what the open workbook's cells and the action journal held when the last command ended.
+/// About what the open workbook's cells hold now.
 pub fn held_bytes() -> u64 {
     HELD.with(std::cell::Cell::get)
 }
 
-/// WHIQ (item 76): the most cells a command may add at once — those that still fit in the open workbook's share of the memory
-/// budget beside what its cells and the journal already hold, at the memory a loaded cell takes ([`gridcraft_model::CELL_BYTES`],
-/// the estimate memory pressure uses). Every command that holds or writes cells in proportion to a range it is given is bounded
-/// by this, not by a fixed count.
+pub(crate) fn set_held(bytes: u64) {
+    HELD.with(|h| h.set(bytes));
+}
+
+/// WHIQ (item 76): what a command may add, and what the action journal may keep: each half of what the open workbook's cells leave
+/// free of the memory budget (the same halving as [`share`]). Neither can take the other's half, and a sheet the budget let open
+/// always leaves room to edit it.
+pub fn room_bytes() -> u64 {
+    gridcraft_core::memory::budget().saturating_sub(held_bytes()) / 2
+}
+
+/// WHIQ (item 76): the most cells a command may add at once — those that fit in [`room_bytes`], at the memory a loaded cell takes
+/// ([`gridcraft_model::CELL_BYTES`], the estimate memory pressure uses). Every command that holds or writes cells in proportion to a
+/// range it is given is bounded by this, not by a fixed count.
 pub fn max_cells() -> u64 {
-    share().saturating_sub(held_bytes()) / gridcraft_model::CELL_BYTES
+    room_bytes() / gridcraft_model::CELL_BYTES
+}
+
+/// `n` with thousands separators ("2,000,000").
+pub fn count(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// WHIQ (item 76): `Err` in words when `n` cells (what `what` would hold or write, every area of the command together) are past
@@ -48,20 +70,22 @@ pub fn cells_fit(n: u64, what: &str, instead: &str) -> Result<(), String> {
     if n <= max_cells() {
         return Ok(());
     }
-    Err(past_cells(&format!("{what} takes {n} cells"), instead))
+    Err(past_cells(&format!("{what} takes {} cell{}", count(n), if n == 1 { "" } else { "s" }), instead))
 }
 
 /// The refusal of a command that `takes` (e.g. "selecting the blank cells of A1:D9 finds more than 2,000,000 cells") more cells
 /// than [`max_cells`]: why, and `instead`. Nothing was done.
 pub fn past_cells(takes: &str, instead: &str) -> String {
     let budget = gridcraft_core::memory::budget();
+    let most = max_cells();
     format!(
-        "{takes}; {} more fit now: the open workbook's cells and the action journal may take half of this process's {} memory \
-budget ({}), and they hold about {} of it. Nothing was done: {instead}",
-        max_cells(),
+        "{takes}; {} more fit now: a command may take half of what the open workbook's cells (about {}) leave free of this process's \
+{} memory budget ({}). Nothing was done: {}",
+        count(most),
+        mb(held_bytes()),
         mb(budget),
         gridcraft_core::memory::budget_source(),
-        mb(held_bytes())
+        if most == 0 { "close other workbooks or save and reopen this one (its cells take the whole budget)" } else { instead }
     )
 }
 
@@ -234,14 +258,15 @@ impl Session {
                 swap_in(wb, &swaps, &mut done, &mut keep);
             }
         }
-        // WHIQ (item 76): the open workbook's cells and the action journal together past their share with the sheets moved out: the
-        // journal lets its oldest commands go until they fit — never a step of a recording in progress, whose start moves with
-        // it — and that is said. Counted in bytes, so it holds without a memory probe (desktop, CLI).
+        // WHIQ (item 76): the action journal keeps what fits in its half of what the cells leave free ([`room_bytes`]); past it its
+        // oldest commands go — never a step of a recording in progress, whose start moves with it — and that is said once (from then
+        // on the journal keeps the latest commands that fit). Counted in bytes, so it holds without a memory probe (desktop, CLI).
         if self.journal.is_empty() {
             self.journal_bytes = 0;
         }
         let cells = self.docs.get(self.active).map_or(0, DocState::resident_bytes);
-        let room = share().saturating_sub(cells);
+        set_held(cells);
+        let room = room_bytes();
         if self.journal_bytes > room {
             let keep_from = self.recording.unwrap_or(self.journal.len());
             let (mut n, mut freed) = (0usize, 0u64);
@@ -256,15 +281,19 @@ impl Session {
                 if let Some(r) = self.recording.as_mut() {
                     *r -= n;
                 }
-                self.memory_notes.push(format!(
-                    "the oldest {n} commands of the action journal (Record Macro, recently used functions) were let go: with the open \
-workbook's cells they passed half of this process's {} memory budget ({}); a recording in progress keeps every step",
-                    mb(gridcraft_core::memory::budget()),
-                    gridcraft_core::memory::budget_source()
-                ));
+                if !self.journal_trim_said {
+                    self.journal_trim_said = true;
+                    self.memory_notes.push(format!(
+                        "the action journal (Record Macro, recently used functions) is full: from now on it keeps the latest commands that \
+fit in its half of what the open workbook's cells leave free of this process's {} memory budget ({}); {} were let go. A recording in \
+progress keeps every step",
+                        mb(gridcraft_core::memory::budget()),
+                        gridcraft_core::memory::budget_source(),
+                        count(n as u64)
+                    ));
+                }
             }
         }
-        HELD.with(|h| h.set(cells.saturating_add(self.journal_bytes)));
         for n in notes {
             log::warn!("{n}");
             if !self.memory_notes.contains(&n) {

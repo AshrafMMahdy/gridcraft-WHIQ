@@ -333,11 +333,11 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
                 if lay.scale <= 0.1 {
                     // as Excel: it prints at its smallest scale on more pages, and the answer says so
                     print_note(format!(
-                        "Fit to {} wide by {} tall needs a scale under Excel's smallest, 10 %: it prints at 10 % on {} pages wide by {} tall. \
+                        "Fit to {} wide by {} tall needs a scale under Excel's smallest, 10 %: it prints at 10 % on {} wide by {} tall. \
 Set a print area, or fit to more pages",
-                        if fw == 0 { "any number of pages".to_string() } else { format!("{fw} page(s)") },
-                        if fh == 0 { "any number".to_string() } else { format!("{fh}") },
-                        lay.col_bands.len(),
+                        if fw == 0 { "any number of pages".to_string() } else { pages(fw as usize) },
+                        if fh == 0 { "any number".to_string() } else { fh.to_string() },
+                        pages(lay.col_bands.len()),
                         lay.row_bands.len()
                     ));
                     break;
@@ -1331,11 +1331,15 @@ fn not_drawn(what: String) {
         }
     });
 }
-/// The pictures the last render could not draw (and forgets them).
+
 thread_local! {
     /// WHIQ (item 76): what a print, PDF or picture of the sheet did other than asked (a fit to pages that needs less than 10 %),
     /// said in its answer (`print_notes`).
     static PRINT_NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn pages(n: usize) -> String {
+    if n == 1 { "1 page".into() } else { format!("{n} pages") }
 }
 
 fn print_note(m: String) {
@@ -1347,10 +1351,12 @@ fn print_note(m: String) {
     });
 }
 
+/// What the last print, PDF or picture of the sheet did other than asked (and forgets it).
 pub(crate) fn take_print_notes() -> Vec<String> {
     PRINT_NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
 
+/// The pictures the last render could not draw (and forgets them).
 pub(crate) fn take_not_drawn() -> Vec<String> {
     NOT_DRAWN.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
@@ -2260,7 +2266,14 @@ fn print(s: &mut Session, p: &Json) -> Result<Json> {
 fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     let opts = PrintOptions::from_params(p, "file.printPreview")?;
     let d = s.doc()?;
+    take_print_notes();
     let lays = layouts(&d.wb, &opts);
+    let notes = take_print_notes();
+    let said = |out: &mut Json| {
+        if !notes.is_empty() {
+            out["print_notes"] = json!(notes);
+        }
+    };
     let mut list = Vec::new();
     let mut n = 0usize;
     for lay in &lays {
@@ -2288,10 +2301,12 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             list.get((page as usize).saturating_sub(1)).cloned().ok_or_else(|| bad("file.printPreview", format!("there are only {n} pages")))?;
         let mut out = json!({"pages": n, "page": one});
         said_cut(&mut out, lays.iter().any(|l| l.cut));
+        said(&mut out);
         return Ok(out);
     }
     let mut out = json!({"pages": n, "pageList": list});
     said_cut(&mut out, lays.iter().any(|l| l.cut));
+    said(&mut out);
     Ok(out)
 }
 

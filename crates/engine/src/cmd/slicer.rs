@@ -462,6 +462,25 @@ fn slicer_delete(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// WHIQ (item 26, C32): a slicer's columns and size; outside their ranges refused (they were clamped).
+// AGREED LIMIT (owner, 2026-11-28): 1 column, 168 x 200 points when not given (Excel's own); 1 to 10 columns and 60 to 10,000 points —
+// outside them refused — why: item 26 rules 4 and 6 — necessary because a slicer must hold its buttons; the numbers are arbitrary by agreement.
+fn slicer_size(p: &Json) -> Result<(u32, f32, f32)> {
+    let columns = match u32_param(p, "columns") {
+        None => 1,
+        Some(c) if (1..=10).contains(&c) => c,
+        Some(c) => return Err(bad("slicer", format!("`columns` is from 1 to 10 (got {c})"))),
+    };
+    let size = |k: &str, d: f64| -> Result<f32> {
+        match f64_param(p, k) {
+            None => Ok(d as f32),
+            Some(v) if v.is_finite() && (60.0..=10000.0).contains(&v) => Ok(v as f32),
+            Some(v) => Err(bad("slicer", format!("`{k}` is a size in points from 60 to 10,000 (got {v})"))),
+        }
+    };
+    Ok((columns, size("width", 168.0)?, size("height", 200.0)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,23 +550,4 @@ mod tests {
         assert!(s.execute("insert.slicer", json!({"pivot": "Nope"})).is_err());
         assert!(s.execute("insert.slicer", json!({"pivot": "PivotTable1", "column": "Nope"})).is_err());
     }
-}
-
-/// WHIQ (item 26, C32): a slicer's columns and size; outside their ranges refused (they were clamped).
-// AGREED LIMIT (owner, 2026-11-28): 1 column, 168 x 200 points when not given (Excel's own); 1 to 10 columns and 60 to 10,000 points —
-// outside them refused — why: item 26 rules 4 and 6 — necessary because a slicer must hold its buttons; the numbers are arbitrary by agreement.
-fn slicer_size(p: &Json) -> Result<(u32, f32, f32)> {
-    let columns = match u32_param(p, "columns") {
-        None => 1,
-        Some(c) if (1..=10).contains(&c) => c,
-        Some(c) => return Err(bad("slicer", format!("`columns` is from 1 to 10 (got {c})"))),
-    };
-    let size = |k: &str, d: f64| -> Result<f32> {
-        match f64_param(p, k) {
-            None => Ok(d as f32),
-            Some(v) if v.is_finite() && (60.0..=10000.0).contains(&v) => Ok(v as f32),
-            Some(v) => Err(bad("slicer", format!("`{k}` is a size in points from 60 to 10,000 (got {v})"))),
-        }
-    };
-    Ok((columns, size("width", 168.0)?, size("height", 200.0)?))
 }

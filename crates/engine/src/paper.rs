@@ -56,7 +56,10 @@ impl PageGrid {
     /// least the printed area). `None` when the sheet doesn't exist.
     pub fn build(wb: &Workbook, si: usize, need_row: u32, need_col: u32) -> Option<PageGrid> {
         let sh = wb.sheet(si)?;
-        let printed = print::layout_sheet(wb, si, &PrintOptions::default(), None)?;
+        let printed = print::layout_sheet(wb, si, &PrintOptions::default(), None);
+        // (the view's own grid: a print or export of the sheet says what its layout notes; they are not left for the next one)
+        print::take_print_notes();
+        let printed = printed?;
         let mut lay = printed.clone();
         let end_row = need_row.max(printed.area.end.row).min(MAX_ROWS - 1);
         let end_col = need_col.max(printed.area.end.col).min(MAX_COLS - 1);
