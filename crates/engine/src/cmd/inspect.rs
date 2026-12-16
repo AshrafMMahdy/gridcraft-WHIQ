@@ -258,6 +258,8 @@ pub(crate) fn protection_json(wb: &gridcraft_model::Workbook, sh: &gridcraft_mod
 /// WHIQ: one line saying what a protected sheet still lets anyone edit, for agents.
 pub(crate) fn protection_summary(wb: &gridcraft_model::Workbook, sh: &gridcraft_model::Sheet) -> Option<String> {
     sh.protection.as_ref()?;
+    // AGREED LIMIT (owner, 2026-11-28): 25 unlocked ranges named in the line, "and N more" counts the rest — why: item 26 rule 3, the
+    // list rule — arbitrary by agreement.
     let (cells, more, _) = unlocked_ranges(wb, sh, 25);
     let mut parts = vec![];
     if !cells.is_empty() {

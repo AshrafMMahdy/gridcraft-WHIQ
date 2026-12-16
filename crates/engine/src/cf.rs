@@ -43,8 +43,11 @@ fn numbers_in(sh: &Sheet, ranges: &[RangeRef]) -> (Vec<f64>, HashMap<String, usi
             None => continue,
         };
         // WHIQ (item 76): every cell of the range (its first 2,000,000 were read, the rest left out of the rule's statistics without a
-        // word); the cells are in memory already, and the statistics take no more than they do
-        for c in r.iter() {
+        // word); the cells are in memory already, and the statistics take no more than they do. What is held is read (the cells and
+        // the spilled values), not every position: a whole-sheet rule costs what the sheet holds.
+        let spilled = sh.spill.keys().filter(|c| r.contains(**c) && sh.cell(**c).is_none()).copied();
+        let held: Vec<CellRef> = sh.cells.iter_range(r).map(|(c, _)| c).chain(spilled).collect();
+        for c in held {
             let v = sh.value(c);
             if let Value::Number(n) = v {
                 nums.push(n);

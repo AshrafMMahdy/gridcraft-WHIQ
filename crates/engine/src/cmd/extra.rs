@@ -371,8 +371,21 @@ fn trendline_param(p: &Json) -> Result<Trendline> {
         "exponential" => TrendlineKind::Exponential,
         "logarithmic" => TrendlineKind::Logarithmic,
         "power" => TrendlineKind::Power,
-        "polynomial" => TrendlineKind::Polynomial(u32_param(p, "order").unwrap_or(2).clamp(2, 6) as u8),
-        "movingAverage" => TrendlineKind::MovingAverage(u32_param(p, "period").unwrap_or(2).clamp(2, 255)),
+        // WHIQ (item 76): Excel's own ranges (order 2–6, period 2–255), refused in words outside them (they were clamped silently)
+        "polynomial" => {
+            let order = u32_param(p, "order").unwrap_or(2);
+            if !(2..=6).contains(&order) {
+                return Err(bad("chart.addElement", format!("a polynomial trendline's `order` is 2 to 6 (Excel's), not {order}")));
+            }
+            TrendlineKind::Polynomial(order as u8)
+        }
+        "movingAverage" => {
+            let period = u32_param(p, "period").unwrap_or(2);
+            if !(2..=255).contains(&period) {
+                return Err(bad("chart.addElement", format!("a moving average's `period` is 2 to 255 (Excel's), not {period}")));
+            }
+            TrendlineKind::MovingAverage(period)
+        }
         other => return Err(bad("chart.addElement", format!("unknown trendline type `{other}`"))),
     };
     Ok(t)
@@ -1112,10 +1125,15 @@ pub(crate) fn is_checkbox_cell(wb: &gridcraft_model::Workbook, sh: &gridcraft_mo
 fn checkbox(s: &mut Session, p: &Json) -> Result<Json> {
     let ranges = target_ranges(s, p)?;
     let si = target_sheet(s, p)?;
+    // WHIQ (item 76): bounded by the memory budget, every area together, said in words before any is added (it was "range too large"
+    // past 100,000 cells)
+    crate::pressure::cells_fit_or(
+        ranges.iter().map(|r| r.count()).sum(),
+        &format!("checkboxes in {}", ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",")),
+        "add them to the rows that hold data, or in parts",
+    )?;
     edit(s, |cx| {
         for r in &ranges {
-            // WHIQ (item 76): bounded by the memory budget, said in words (it was "range too large" past 100,000 cells)
-            crate::pressure::cells_fit_or(r.count(), &format!("checkboxes in {}", r.a1()), "add them to the rows that hold data, or in parts")?;
             for c in r.iter() {
                 let st = cx.wb.sheet(si).map(|sh| sh.style_id(c)).unwrap_or_default();
                 let new = cx.wb.styles.derive(st, |s| {
@@ -1143,11 +1161,11 @@ fn toggle_checkbox(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let cells: Vec<CellRef> = match cell_param_on(s, p, "cell", si)? {
         Some(c) => vec![c],
-        // WHIQ (item 76): every selected cell (the first 100,000 of each area were toggled, the rest left without a word), bounded by the
-        // memory budget and said in words
+        // WHIQ (item 76): every selected cell (the first 100,000 of each area were toggled, the rest left without a word). Only a held
+        // cell can be toggled, so those are read, with no limit: a whole sheet selected costs what it holds.
         None => {
-            crate::pressure::cells_fit_or(d.selection.ranges.iter().map(|r| r.count()).sum(), "toggling the selected checkboxes", "select fewer cells")?;
-            d.selection.ranges.iter().flat_map(|r| r.iter().collect::<Vec<_>>()).collect()
+            let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
+            d.selection.ranges.iter().flat_map(|r| sh.cells.iter_range(*r).map(|(c, _)| c)).collect()
         }
     };
     edit(s, |cx| {

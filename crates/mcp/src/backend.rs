@@ -68,6 +68,11 @@ pub trait Backend {
     fn has_ui(&self) -> bool;
     /// Short human description ("headless", "connected to 127.0.0.1:7979").
     fn describe(&self) -> String;
+    /// WHIQ (item 76): what the engine had to say between commands (memory pressure: the journal let go, a sheet that could not
+    /// leave memory), taken once, for the answer's warnings. A desktop app shows them itself.
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// WHIQ: the active document as it stands (`None` when the backend can't say).
     fn snapshot(&self) -> Option<DocSnapshot> {
         None

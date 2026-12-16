@@ -138,7 +138,11 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
         None => sh.used_range().unwrap_or(RangeRef::cell(d.selection.active)),
     };
     let mut issues = Vec::new();
+    // each word's suggestions are worked out once, however often it is misspelled; the list is bounded by the memory that fits
+    let mut suggested: std::collections::HashMap<&str, Json> = std::collections::HashMap::new();
+    let mut room = crate::pressure::AnswerRoom::new();
     for (c, cell) in sh.cells.iter_range(scope) {
+        gridcraft_core::cancel::checkpoint();
         if cell.formula.is_some() {
             continue;
         }
@@ -149,7 +153,10 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
                 continue;
             }
             if !known(s, w) {
-                issues.push(json!({"cell": c.a1(), "word": w, "suggestions": suggestions(w)}));
+                let sug = suggested.entry(w).or_insert_with(|| json!(suggestions(w))).clone();
+                let entry = json!({"cell": c.a1(), "word": w, "suggestions": sug});
+                room.take(&entry, &format!("the list of misspelled words (at {})", c.a1()), "check a smaller range at a time")?;
+                issues.push(entry);
             }
         }
     }

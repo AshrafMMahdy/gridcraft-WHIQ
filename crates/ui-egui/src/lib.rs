@@ -342,6 +342,11 @@ impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
         let r = self.run_command(id, params);
+        // WHIQ (item 76): what memory pressure did between commands is said (the journal let go, a sheet kept in memory).
+        let notes = self.session.take_memory_notes();
+        if !notes.is_empty() {
+            self.toast = Some((notes.join(" "), now_ms()));
+        }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {

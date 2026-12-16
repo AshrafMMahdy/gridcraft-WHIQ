@@ -135,6 +135,7 @@ fn range_arg(s: &Session, p: &Json, key: &str, cmd: &str) -> Result<(usize, Rang
 fn cell_list(wb: &Workbook, t: &str, cmd: &str, cap: usize) -> Result<(usize, Vec<CellRef>)> {
     let mut sheet = None;
     let mut out: Vec<CellRef> = Vec::new();
+    let mut seen: std::collections::HashSet<CellRef> = std::collections::HashSet::new();
     for part in t.split(',').map(str::trim).filter(|x| !x.is_empty()) {
         let (si, r) = parse_range(wb, part, cmd)?;
         if *sheet.get_or_insert(si) != si {
@@ -144,7 +145,7 @@ fn cell_list(wb: &Workbook, t: &str, cmd: &str, cap: usize) -> Result<(usize, Ve
             return Err(bad(cmd, format!("too many cells (at most {cap})")));
         }
         for c in r.iter() {
-            if !out.contains(&c) {
+            if seen.insert(c) {
                 out.push(c);
             }
         }
@@ -153,6 +154,15 @@ fn cell_list(wb: &Workbook, t: &str, cmd: &str, cap: usize) -> Result<(usize, Ve
         }
     }
     Ok((sheet.unwrap_or(wb.active_sheet), out))
+}
+
+/// How many cells the areas of `"B2:B4,D1"` cover (before duplicates are removed), read before any is listed.
+fn area_count(wb: &Workbook, t: &str, cmd: &str) -> Result<u64> {
+    let mut n = 0u64;
+    for part in t.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+        n = n.saturating_add(parse_range(wb, part, cmd)?.1.count());
+    }
+    Ok(n)
 }
 
 /// What a JSON value typed into a cell is, as a constant.
@@ -546,8 +556,13 @@ fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
     let results: Vec<CellRef> = match str_param(p, "resultCells").map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => {
             // WHIQ (item 76): any number of result cells (255 was refused); the report's cells are bounded by the memory budget
+            let named = area_count(&d.wb, t, CMD)?;
+            crate::pressure::cells_fit_or(
+                named.saturating_add(3).saturating_mul(scenarios.len() as u64 + 2),
+                "the scenario summary",
+                "name fewer result cells",
+            )?;
             let (rsi, cells) = cell_list(&d.wb, t, CMD, usize::MAX)?;
-            crate::pressure::cells_fit_or((cells.len() as u64 + 3) * (scenarios.len() as u64 + 2), "the scenario summary", "name fewer result cells")?;
             if rsi != si {
                 return Err(bad(CMD, "result cells must be on the scenarios' sheet"));
             }
@@ -1037,12 +1052,14 @@ fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
     };
+    // WHIQ (item 76): any number of sources of any size the memory budget holds, said in words before any is read (255 sources
+    // and 5,000,000 cells were refused)
+    for t in &srcs {
+        total = total.saturating_add(parse_range(&d.wb, t, CMD)?.1.count());
+    }
+    crate::pressure::cells_fit_or(total, "the sources to consolidate", "consolidate fewer or smaller sources")?;
     for t in &srcs {
         let (si, r) = parse_range(&d.wb, t, CMD)?;
-        total = total.saturating_add(r.count());
-        // WHIQ (item 76): any number of sources of any size the memory budget holds, said in words (255 sources and 5,000,000 cells
-        // were refused)
-        crate::pressure::cells_fit_or(total, "the sources to consolidate", "consolidate fewer or smaller sources")?;
         let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
         let r0 = r.start.row + top as u32;
         let c0 = r.start.col + left as u32;

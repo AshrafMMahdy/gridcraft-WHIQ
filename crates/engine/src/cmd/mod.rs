@@ -638,7 +638,9 @@ pub fn auto_row_height(wb: &mut Workbook, si: usize, row: u32) {
     // Fast path: rows of default-size, unwrapped, single-line content keep the default height.
     // WHIQ (item 78): a merged cell takes no part, as in Excel (AutoFit leaves merged cells out): a wrapped title merged across a
     // row's columns was measured in its first column alone and set the row 270 pt high
-    let merged = |c: u32| sh.merge_at(CellRef::new(row, c)).is_some_and(|m| !m.is_single());
+    // (the merges that cross this row, found once: a lookup per cell scanned every merge of the sheet for every cell of the row)
+    let row_merges: Vec<RangeRef> = sh.merges.iter().filter(|m| !m.is_single() && m.start.row <= row && row <= m.end.row).copied().collect();
+    let merged = |c: u32| row_merges.iter().any(|m| m.start.col <= c && c <= m.end.col);
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(c, cell)| {
         if merged(c) {
             return true;

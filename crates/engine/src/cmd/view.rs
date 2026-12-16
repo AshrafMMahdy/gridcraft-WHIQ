@@ -41,7 +41,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Margins",
             ["Page Layout", "Page Setup"],
             None,
-            "{preset?: normal|wide|narrow, left?, right?, top?, bottom?, header?, footer? (inches)}",
+            "{preset?: normal|wide|narrow, left?, right?, top?, bottom?, header?, footer? (inches, each 0–20; outside it is refused)}",
             has_doc,
             margins
         ),
@@ -96,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Header & Footer",
             ["Insert", "Text"],
             None,
-            "{sheet?, header?: \"&C&P\", footer?: \"&CPage &P of &N\", differentFirst?: bool, differentOddEven?: bool, firstHeader?, firstFooter?, evenHeader?, evenFooter?} or one section: {sheet?, page?: odd|even|first, part: header|footer, section: left|center|right, text: \"Page &[Page] of &[Pages]\"} (field names or codes) → {header, footer, differentFirst, differentOddEven, firstHeader, firstFooter, evenHeader, evenFooter}",
+            "{sheet?, header?: \"&C&P\", footer?: \"&CPage &P of &N\", differentFirst?: bool, differentOddEven?: bool, firstHeader?, firstFooter?, evenHeader?, evenFooter?} or one section: {sheet?, page?: odd|even|first, part: header|footer, section: left|center|right, text: \"Page &[Page] of &[Pages]\"} (field names or codes; each header or footer at most 255 characters, Excel's) → {header, footer, differentFirst, differentOddEven, firstHeader, firstFooter, evenHeader, evenFooter}",
             has_doc,
             header_footer
         ),
@@ -316,7 +316,15 @@ const MAX_HEADER_FOOTER: usize = 255;
 fn header_footer(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "pageLayout.headerFooter";
     let si = target_sheet(s, p)?;
-    let cap = |t: &str| t.chars().take(MAX_HEADER_FOOTER).collect::<String>();
+    // WHIQ (item 76): Excel's 255 characters a header or footer, refused in words, as Page Setup refuses them (it was cut without a
+    // word, and a cut could split an `&` code)
+    let cap = |t: &str| -> Result<String> {
+        let n = t.chars().count();
+        if n > MAX_HEADER_FOOTER {
+            return Err(bad(CMD, format!("a header or footer is at most {MAX_HEADER_FOOTER} characters (Excel's), and this one is {n}: shorten it")));
+        }
+        Ok(t.to_string())
+    };
     // One section edited in place (Page Layout view).
     let section = match (str_param(p, "part"), str_param(p, "section")) {
         (None, None) => None,
@@ -342,10 +350,10 @@ fn header_footer(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let pr = &mut cx.sheet_mut(si)?.print;
         if let Some(h) = str_param(p, "header") {
-            pr.header = cap(h);
+            pr.header = cap(h)?;
         }
         if let Some(f) = str_param(p, "footer") {
-            pr.footer = cap(f);
+            pr.footer = cap(f)?;
         }
         for (key, slot) in [
             ("firstHeader", &mut pr.first_header),
@@ -354,7 +362,7 @@ fn header_footer(s: &mut Session, p: &Json) -> Result<Json> {
             ("evenFooter", &mut pr.even_footer),
         ] {
             if let Some(t) = str_param(p, key) {
-                *slot = cap(t);
+                *slot = cap(t)?;
             }
         }
         if let Some(on) = bool_param(p, "differentFirst") {
@@ -369,7 +377,7 @@ fn header_footer(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(slot) = parts.get_mut(*idx) {
                 *slot = text.clone();
             }
-            *spec = cap(&super::print::join_header_footer(&parts));
+            *spec = cap(&super::print::join_header_footer(&parts))?;
         }
         Ok(json!({
             "header": pr.header,

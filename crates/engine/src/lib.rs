@@ -293,6 +293,9 @@ pub struct Session {
     pub show_all_notes: bool,
     /// WHIQ: what the memory pressure pass could not do ([`Session::take_memory_notes`]).
     pub memory_notes: Vec<String>,
+    /// WHIQ (item 76): about how much memory the journal holds ([`pressure::json_bytes`]), counted with the open workbook's
+    /// cells against their share of the memory budget.
+    pub journal_bytes: u64,
 }
 
 /// What the calculator reaches through the engine, set before any workbook is opened or
@@ -406,10 +409,13 @@ impl Session {
             r => r,
         };
         if spec.journal && result.is_ok() {
-            // WHIQ (item 76): every command is kept while this process is within its memory budget; memory pressure lets the
-            // oldest go past it, never a step of a recording in progress ([`Session::relieve_memory`]). It dropped its oldest
-            // 5,000 at 10,000 without a word, and a recording across the drop saved the wrong steps.
-            self.journal.push((id.to_string(), cmd::journal_params(&params)));
+            // WHIQ (item 76): every command is kept while the journal and the open workbook's cells fit in their share of the
+            // memory budget; past it the oldest go, never a step of a recording in progress, and that is said
+            // ([`Session::relieve_memory`]). It dropped its oldest 5,000 at 10,000 without a word, and a recording across the
+            // drop saved the wrong steps.
+            let kept = cmd::journal_params(&params);
+            self.journal_bytes = self.journal_bytes.saturating_add(pressure::journal_entry_bytes(id, &kept));
+            self.journal.push((id.to_string(), kept));
         }
         if spec.undoable
             && result.is_ok()

@@ -57,7 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "PivotChart",
             ["Insert", "Charts"],
             None,
-            "{pivot?: name | id | a cell of the report (\"Sheet2!B5\"; default: the PivotTable at the active cell), type?: column|bar|line|pie|area|… (default column), subtype?, title?, at?: \"H2\", width?, height?} adds a chart bound to the PivotTable's report: categories are the innermost row items, series the column items × value fields; it follows refreshes and layout changes → {chart, pivot, series}",
+            "{pivot?: name | id | a cell of the report (\"Sheet2!B5\"; default: the PivotTable at the active cell), type?: column|bar|line|pie|area|… (default column), subtype?, title?, at?: \"H2\", width?, height? (points, each 20–10,000; default 480 × 288)} adds a chart bound to the PivotTable's report: categories are the innermost row items, series the column items × value fields; it follows refreshes and layout changes; it plots the report's first 10,000 category rows (a longer report: the answer says so) → {chart, pivot, series}",
             has_doc,
             insert_pivot_chart
         ),
@@ -125,7 +125,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "PivotTable Layout",
             ["PivotTable Design", "Layout"],
             None,
-            "{pivot?, layout?: compact|outline|tabular, grandTotalsRows?: bool, grandTotalsCols?: bool, subtotals?: bool|top|bottom|none, style?: \"PivotStyleLight16\", showHeaders?: bool, replace?}",
+            "{pivot?, layout?: compact|outline|tabular, grandTotalsRows?: bool, grandTotalsCols?: bool, subtotals?: bool|top|bottom|none, style?: PivotStyleLight1–28 | PivotStyleMedium1–28 | PivotStyleDark1–28 (default PivotStyleLight16), showHeaders?: bool, replace?}",
             has_doc,
             layout
         ),
@@ -1261,6 +1261,19 @@ fn layout(s: &mut Session, p: &Json) -> Result<Json> {
         _ => None,
     };
     let style = str_param(p, "style").map(str::to_string);
+    // WHIQ (item 76): one of Excel's built-in PivotTable styles, refused in words otherwise (any text was taken and written to the
+    // file, where Excel does not know it)
+    if let Some(st) = &style {
+        let known = st.strip_prefix("PivotStyle").and_then(|rest| {
+            ["Light", "Medium", "Dark"].iter().find_map(|f| rest.strip_prefix(f)).and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=28).contains(n))
+        });
+        if known.is_none() {
+            return Err(bad(
+                C,
+                format!("`style` is one of Excel's PivotTable styles, PivotStyleLight1–28, PivotStyleMedium1–28 or PivotStyleDark1–28, not `{st}`"),
+            ));
+        }
+    }
     let gr = bool_param(p, "grandTotalsRows");
     let gc = bool_param(p, "grandTotalsCols");
     let hd = bool_param(p, "showHeaders");
@@ -1468,8 +1481,8 @@ fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
             dx: 0.0,
             dy: 0.0,
             // WHIQ (item 76): the agreed 20–10,000 points of every chart, refused in words (it was clamped to 10–10,000 without a word)
-            width: crate::cmd::insert::chart_size("pivot.chart", "width", f64_param(p, "width").unwrap_or(480.0))?,
-            height: crate::cmd::insert::chart_size("pivot.chart", "height", f64_param(p, "height").unwrap_or(288.0))?,
+            width: crate::cmd::insert::chart_size("insert.pivotChart", "width", f64_param(p, "width").unwrap_or(480.0))?,
+            height: crate::cmd::insert::chart_size("insert.pivotChart", "height", f64_param(p, "height").unwrap_or(288.0))?,
             mode: anchor_mode_param(p).unwrap_or_default(),
         },
         title,

@@ -496,7 +496,7 @@ fn more_definitions() -> Vec<Value> {
     let png_common = || {
         json!({
             "sheet": string("Sheet name (default: the active sheet)"),
-            "scale": number("Pixels per sheet pixel, 0.1–8 (default 2; 1 = 96 dpi)"),
+            "scale": number("Pixels per sheet pixel, any positive number (default 2; 1 = 96 dpi); a picture past `maxPixels` is refused in words"),
             "gridlines": boolean("Draw gridlines (default true)"),
             "headings": boolean("Draw row numbers and column letters (default false)"),
             "path": string("Write the PNG here (inside the write root). Without it the picture comes back inline (up to 2 MB)"),
@@ -1148,6 +1148,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
                 crate::answer_cap::cap(crate::answer_cap::listed(v, name, dir.as_deref()), name, dir.as_deref(), "")
             };
             warnings.append(&mut st.notices);
+            warnings.extend(b.take_notes());
             if !v.is_object() && (reports.iter().any(|r| r.previous_renamed_to.is_some()) || !warnings.is_empty()) {
                 v = json!({"result": v});
             }
@@ -1250,7 +1251,7 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
             "the result of every call is in its own answer; jobs exist under `gridcraft-cli mcp`",
         )),
         "debug_sleep" => {
-            let ms = a.get("ms").and_then(Value::as_u64).unwrap_or(1000).min(600_000);
+            let ms = a.get("ms").and_then(Value::as_u64).unwrap_or(1000);
             // Sleeps in 5 ms steps, each a safe point for `cancel` (no clock: wasm-safe).
             let steps = ms.div_ceil(5);
             for k in 0..steps {

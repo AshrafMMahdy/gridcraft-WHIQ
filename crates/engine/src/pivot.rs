@@ -295,8 +295,13 @@ pub fn distinct_labels(wb: &Workbook, src: &Source, col: usize, group: PivotDate
         }
     }
     let mut items = fi.items;
+    // the first `limit` in the field's order, chosen without sorting every item (a large source has millions)
+    if limit < items.len() {
+        items.select_nth_unstable_by(limit, cmp_items);
+        items.truncate(limit);
+    }
     items.sort_by(cmp_items);
-    items.into_iter().take(limit).map(|i| i.label).collect()
+    items.into_iter().map(|i| i.label).collect()
 }
 
 // ---------------------------------------------------------------- aggregation
@@ -541,7 +546,13 @@ impl Grid {
         if self.rows.len() as u64 >= MAX_ROWS as u64 {
             return Err(format!("The PivotTable report is too large: it would be longer than a sheet's {MAX_ROWS} rows (Excel's). Move a row field to the columns or to the filters."));
         }
-        crate::pressure::cells_fit((self.rows.len() as u64 + 1) * self.width.max(1) as u64, "the PivotTable report", "move a field to the filters, or filter its items")?;
+        let cells = (self.rows.len() as u64 + 1) * self.width.max(1) as u64;
+        if cells > crate::pressure::max_cells() {
+            return Err(crate::pressure::past_cells(
+                &format!("the PivotTable report ({} columns wide) runs past the cells that fit by its row {}", self.width, self.rows.len() + 1),
+                "move a field to the filters, or filter its items",
+            ));
+        }
         self.rows.push(vec![OutCell::empty(); self.width]);
         self.kinds.push(kind);
         Ok(self.rows.len() - 1)
@@ -968,9 +979,14 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
         if !cols.is_empty() && data_cols_exceed_sheet(col_leaves.len(), pt.grand_totals_rows, k) {
             return Err("The PivotTable report will not fit on the sheet.".into());
         }
-        // WHIQ (item 76): the groups are held while the report is built (it refused past 5,000,000)
-        if aggs.len() as u64 > crate::pressure::max_cells() {
-            crate::pressure::cells_fit(aggs.len() as u64, "the PivotTable's groups", "move a field to the filters, or filter its items")?;
+        // WHIQ (item 76): the groups are held while the report is built (it refused past 5,000,000), each one its two keys and its
+        // accumulators: bounded by the memory that fits, counted in bytes, said in words
+        let group_bytes = 96 + 4 * (rows.len() + cols.len()) as u64 + (k.max(1) * std::mem::size_of::<Acc>()) as u64;
+        if (aggs.len() as u64).saturating_mul(group_bytes) > crate::pressure::max_cells().saturating_mul(gridcraft_model::CELL_BYTES) {
+            return Err(crate::pressure::past_cells(
+                &format!("the PivotTable's groups (about {group_bytes} bytes each) run past the memory that fits at {} groups", aggs.len()),
+                "move a field to the filters, or filter its items",
+            ));
         }
     }
 

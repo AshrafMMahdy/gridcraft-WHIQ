@@ -35,8 +35,6 @@ fn max_output_cells() -> u64 {
 const MAX_MATRIX_VARS: usize = 256;
 /// Excel's limit on regression X columns.
 const MAX_REGRESSORS: usize = 16;
-/// Most histogram bins.
-const MAX_BINS: usize = 100_000;
 
 /// Part of the error a programmatic call gets when the output range already holds data; the
 /// dialog recognises it and asks before running again with `overwrite: true`.
@@ -448,16 +446,17 @@ fn histogram(s: &Session, p: &Json) -> Result<Grid> {
             if !lo.is_finite() || !hi.is_finite() {
                 return Err(EngineError::Other("The input range holds no numbers.".into()));
             }
-            let k = ((data.len() as f64).sqrt().floor() as usize).clamp(1, 1000);
+            // (√n intervals, at least one: item 76, a cap of 1,000 was removed — the output is bounded by the memory budget below)
+            let k = ((data.len() as f64).sqrt().floor() as usize).max(1);
             if hi == lo { vec![lo] } else { (0..=k).map(|i| lo + (hi - lo) * i as f64 / k as f64).collect() }
         }
     };
     if bins.is_empty() {
         return Err(EngineError::Other("The bin range holds no numbers.".into()));
     }
-    if bins.len() > MAX_BINS {
-        return Err(bad(CMD, format!("too many bins ({MAX_BINS} at most)")));
-    }
+    // WHIQ (item 76): any number of bins (100,000 was refused): the output table — a row a bin, up to six columns with the Pareto
+    // pairs — is bounded by the memory budget, said in words
+    crate::pressure::cells_fit_or((bins.len() as u64 + 2) * 6, &format!("the histogram's {} bins", bins.len()), "give a bin range with fewer bins")?;
     bins.sort_by(f64::total_cmp);
     let mut freq = vec![0u64; bins.len() + 1];
     for x in &data {

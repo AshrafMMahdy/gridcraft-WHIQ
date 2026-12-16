@@ -499,13 +499,20 @@ fn error_checking(s: &mut Session, _: &Json) -> Result<Json> {
     let d = s.doc()?;
     let mut out = Vec::new();
     // WHIQ (item 76): every error cell of every sheet (it stopped at 10,000 — and its `break` left only the sheet in hand, so the
-    // next sheets' were listed past it); the answer's size is the platform's long-result rule
+    // next sheets' were listed past it); the answer's size is the platform's long-result rule, and what it holds while it is built
+    // is bounded by the memory that fits, said in words
+    let mut room = crate::pressure::AnswerRoom::new();
     for sh in &d.wb.sheets {
         for (c, cell) in sh.cells.iter() {
             if let Some(e) = cell.value.as_error() {
-                out.push(
-                    json!({"sheet": sh.name, "cell": c.a1(), "error": e.as_str(), "formula": cell.formula.as_ref().map(|f| format!("={}", f.text))}),
-                );
+                let entry =
+                    json!({"sheet": sh.name, "cell": c.a1(), "error": e.as_str(), "formula": cell.formula.as_ref().map(|f| format!("={}", f.text))});
+                room.take(
+                    &entry,
+                    &format!("the list of error cells (at {}!{})", sh.name, c.a1()),
+                    "fix or clear the errors a sheet at a time, or find them with Go To Special (kind errors) on a range",
+                )?;
+                out.push(entry);
             }
         }
     }

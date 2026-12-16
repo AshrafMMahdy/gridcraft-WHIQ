@@ -42,10 +42,11 @@ fn pen(s: &mut Session, p: &Json) -> Result<Json> {
 /// WHIQ (item 76): a pen width is any positive number of points (it was clamped to 0.5–40 without a word, and a stroke kept only
 /// its first 20,000 points).
 fn pen_width(cmd: &str, w: f64) -> Result<f32> {
-    if w.is_finite() && w > 0.0 {
+    // (checked as stored: a number past f32's range would be stored as infinite)
+    if w > 0.0 && (w as f32).is_finite() {
         Ok(w as f32)
     } else {
-        Err(bad(cmd, format!("`width` is the pen's width in points, a number above 0 (it was {w})")))
+        Err(bad(cmd, format!("`width` is the pen's width in points, a number above 0 and below {:e} (it was {w})", f32::MAX)))
     }
 }
 
@@ -62,12 +63,7 @@ fn parse_points(t: &str) -> Vec<[f32; 2]> {
 fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     let pts: Vec<[f64; 2]> = any_param(p, "points")
         .and_then(Json::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|q| Some([q.get(0)?.as_f64()?, q.get(1)?.as_f64()?]))
-                .filter(|q| q[0].is_finite() && q[1].is_finite())
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(|q| Some([q.get(0)?.as_f64()?, q.get(1)?.as_f64()?])).filter(|q| q[0].is_finite() && q[1].is_finite()).collect())
         .unwrap_or_default();
     if pts.len() < 2 {
         return Err(bad("draw.stroke", "a stroke needs at least two points"));
@@ -80,7 +76,13 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
         str_param(p, "color").map(str::to_string).unwrap_or_else(|| if s.draw_color.is_empty() { "#1F5FC9".into() } else { s.draw_color.clone() });
     let width = match f64_param(p, "width") {
         Some(w) => pen_width("draw.stroke", w)?,
-        None => if s.draw_width <= 0.0 { 2.0 } else { s.draw_width },
+        None => {
+            if s.draw_width <= 0.0 {
+                2.0
+            } else {
+                s.draw_width
+            }
+        }
     };
     let d = s.doc()?;
     let si = d.wb.active_sheet;

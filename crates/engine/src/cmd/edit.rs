@@ -556,11 +556,16 @@ fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let ranges = target_ranges(s, p)?;
     let input = str_param(p, "input").unwrap_or("").to_string();
     let origin = s.doc()?.selection.active;
+    // WHIQ (item 76): bounded by the memory budget, every area together, said in words before anything is filled (it was "range too
+    // large" past 2,000,000 cells)
+    crate::pressure::cells_fit_or(
+        ranges.iter().map(|r| r.count()).sum(),
+        &format!("filling {}", ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",")),
+        "fill the rows that hold data, or fill in parts",
+    )?;
     edit(s, |cx| {
         let base = input_to_cell(&input, sheet, origin, &mut cx.wb)?;
         for r in &ranges {
-            // WHIQ (item 76): bounded by the memory budget, said in words (it was "range too large" past 2,000,000 cells)
-            crate::pressure::cells_fit_or(r.count(), &format!("filling {}", r.a1()), "fill the rows that hold data, or fill in parts")?;
             for at in r.iter() {
                 let mut cell = base.clone().unwrap_or_default();
                 if let Some(f) = &cell.formula
@@ -754,33 +759,78 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     if kind == "currentRegion" {
         return select_region(s, &json!({}));
     }
-    let mut hits: Vec<CellRef> = Vec::new();
-    // WHIQ (item 76): any scope (it was "range too large" past 4,000,000 cells); what is held is the cells found, bounded by the
-    // memory budget and said in words
+    // WHIQ (item 76): any scope (it was "range too large" past 4,000,000 cells). As Excel, it looks within the used range; the
+    // kinds that need something held (a value, a formula, a note, a rule) look at what is held there, not at every position, so a
+    // whole sheet selected costs what the sheet holds. What is selected is bounded by the memory budget and said in words.
+    let Some(scope) = sheet.used_range().and_then(|u| u.intersection(&scope)) else {
+        return Err(EngineError::Other("No cells were found.".into()));
+    };
     let most = crate::pressure::max_cells();
-    for c in scope.iter() {
-        let cell = sheet.cell(c);
-        let v = sheet.value(c);
-        let ok = match kind {
-            "blanks" => v.is_empty(),
-            "constants" => cell.is_some_and(|x| x.formula.is_none() && !x.value.is_empty()),
-            "formulas" => cell.is_some_and(|x| x.formula.is_some()),
-            "comments" | "notes" => sheet.comments.contains_key(&c),
-            "errors" => v.is_error(),
-            "numbers" => v.is_number(),
-            "text" => v.is_text(),
-            "visible" => !sheet.is_row_hidden(c.row) && !sheet.is_col_hidden(c.col),
-            "conditionalFormats" => sheet.cond_formats.iter().any(|cf| cf.ranges.iter().any(|r| r.contains(c))),
-            "dataValidation" => sheet.validations.iter().any(|dv| dv.ranges.iter().any(|r| r.contains(c))),
-            _ => return Err(bad("edit.goToSpecial", format!("unknown kind `{kind}`"))),
-        };
-        if ok {
-            if hits.len() as u64 >= most {
-                crate::pressure::cells_fit_or(most + 1, &format!("selecting the {kind} cells of {}", scope.a1()), "look in a smaller range")?;
-            }
-            hits.push(c);
+    let mut hits: Vec<CellRef> = Vec::new();
+    let mut add = |hits: &mut Vec<CellRef>, c: CellRef| -> Result<()> {
+        if hits.len() as u64 >= most {
+            return Err(EngineError::Other(crate::pressure::past_cells(
+                &format!("selecting the {kind} cells of {} finds more than {most} cells", scope.a1()),
+                "look in a smaller range",
+            )));
         }
+        hits.push(c);
+        Ok(())
+    };
+    let in_rules = |ranges: &mut dyn Iterator<Item = &RangeRef>,
+                    hits: &mut Vec<CellRef>,
+                    add: &mut dyn FnMut(&mut Vec<CellRef>, CellRef) -> Result<()>|
+     -> Result<()> {
+        for r in ranges.filter_map(|r| r.intersection(&scope)) {
+            for c in r.iter() {
+                gridcraft_core::cancel::checkpoint();
+                add(hits, c)?;
+            }
+        }
+        Ok(())
+    };
+    match kind {
+        "constants" | "formulas" | "errors" | "numbers" | "text" => {
+            let spilled = sheet.spill.keys().filter(|c| scope.contains(**c) && sheet.cell(**c).is_none()).copied();
+            let held: Vec<CellRef> = sheet.cells.iter_range(scope).map(|(c, _)| c).chain(spilled).collect();
+            for c in held {
+                let cell = sheet.cell(c);
+                let v = sheet.value(c);
+                let ok = match kind {
+                    "constants" => cell.is_some_and(|x| x.formula.is_none() && !x.value.is_empty()),
+                    "formulas" => cell.is_some_and(|x| x.formula.is_some()),
+                    "errors" => v.is_error(),
+                    "numbers" => v.is_number(),
+                    _ => v.is_text(),
+                };
+                if ok {
+                    add(&mut hits, c)?;
+                }
+            }
+        }
+        "comments" | "notes" => {
+            for c in sheet.comments.keys().filter(|c| scope.contains(**c)) {
+                add(&mut hits, *c)?;
+            }
+        }
+        "conditionalFormats" => in_rules(&mut sheet.cond_formats.iter().flat_map(|cf| cf.ranges.iter()), &mut hits, &mut add)?,
+        "dataValidation" => in_rules(&mut sheet.validations.iter().flat_map(|dv| dv.ranges.iter()), &mut hits, &mut add)?,
+        "blanks" | "visible" => {
+            for c in scope.iter() {
+                if c.col == scope.start.col {
+                    gridcraft_core::cancel::checkpoint();
+                }
+                let ok = if kind == "blanks" { sheet.value(c).is_empty() } else { !sheet.is_row_hidden(c.row) && !sheet.is_col_hidden(c.col) };
+                if ok {
+                    add(&mut hits, c)?;
+                }
+            }
+        }
+        _ => return Err(bad("edit.goToSpecial", format!("unknown kind `{kind}`"))),
     }
+    // Row by row, as Excel lists them; a cell in two rules once.
+    hits.sort_unstable_by_key(|c| (c.row, c.col));
+    hits.dedup();
     if hits.is_empty() {
         return Err(EngineError::Other("No cells were found.".into()));
     }
@@ -1998,15 +2048,48 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     // `sticky` sent with a paste keeps the painter after it (true) or ends it (false), as clicking the painter again does
     let sticky = sticky.unwrap_or(held);
     let (h, w) = (src.height(), src.width());
-    let dest = if dest.is_single() { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
+    // A single cell takes the shape picked up, as a paste does; a shape that runs past the sheet's end is refused in words, as
+    // Excel's paste refuses it (it was cut at the edge without a word, and whole columns picked up were painted shifted down)
+    let dest = if dest.is_single() {
+        let (end_row, end_col) = (u64::from(dest.start.row) + u64::from(h) - 1, u64::from(dest.start.col) + u64::from(w) - 1);
+        if end_row >= u64::from(gridcraft_core::MAX_ROWS) || end_col >= u64::from(gridcraft_core::MAX_COLS) {
+            s.format_painter = prior;
+            return Err(bad(
+                "edit.formatPainter",
+                format!(
+                    "the formats picked up ({}, {h} rows by {w} columns) do not fit from {}: the sheet ends at row 1,048,576 and column XFD. \
+Apply them to the same shape higher up or further left{}",
+                    src.a1(),
+                    dest.start.a1(),
+                    if src.is_full_cols() {
+                        " — whole columns go on whole columns (e.g. \"D:E\")"
+                    } else if src.is_full_rows() {
+                        " — whole rows go on whole rows (e.g. \"5:6\")"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
+        RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1))
+    } else {
+        dest
+    };
     // WHIQ (item 76.3): whole columns (or whole rows) painted with formats that do not change down them — one row picked up, or whole
-    // columns picked up — take them as the columns' own format, as Excel does, with no limit: the line's format, and the cells each
-    // line holds. Anything else is painted cell by cell, bounded by the memory budget and said in words (it was refused past 2,000,000
-    // cells, a whole column with it).
+    // columns picked up — take them as the columns' own format, as Excel does, with no fixed limit: the line's format, and the cells
+    // that must carry it themselves — those the line holds, those where a row (a column) has its own format (which would win over the
+    // column's on an empty cell), and, from whole columns picked up, the source's own cells and formatted rows. Anything else is
+    // painted cell by cell. Both are bounded by the memory budget and said in words (it was refused past 2,000,000 cells, a whole
+    // column with it).
     let lines_cols = dest.is_full_cols() && (h == 1 || src.is_full_cols());
     let lines_rows = !lines_cols && dest.is_full_rows() && (w == 1 || src.is_full_rows());
-    if !lines_cols && !lines_rows
-        && let Err(e) = crate::pressure::cells_fit_or(dest.count(), &format!("painting the formats over {}", dest.a1()), "paint a smaller range, or pick up one row (or one column) to paint whole columns (or rows)")
+    if !lines_cols
+        && !lines_rows
+        && let Err(e) = crate::pressure::cells_fit_or(
+            dest.count(),
+            &format!("painting the formats over {}", dest.a1()),
+            "paint a smaller range, or pick up one row (or one column) to paint whole columns (or rows)",
+        )
     {
         s.format_painter = prior;
         return Err(e);
@@ -2016,31 +2099,71 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     let painted = edit(s, |cx| {
         let Some(src_sheet) = wb.sheet(sheet) else { return Err(bad("edit.formatPainter", "the sheet the formats were picked up from is gone")) };
         if lines_cols || lines_rows {
+            use std::collections::{BTreeSet, HashMap};
             let whole_src = if lines_cols { src.is_full_cols() } else { src.is_full_rows() };
-            let (first, last, src_first, span) = if lines_cols { (dest.start.col, dest.end.col, src.start.col, w) } else { (dest.start.row, dest.end.row, src.start.row, h) };
+            let (first, last, src_first, span) =
+                if lines_cols { (dest.start.col, dest.end.col, src.start.col, w) } else { (dest.start.row, dest.end.row, src.start.row, h) };
+            // (line, position along it) of a cell
+            let split = |c: CellRef| if lines_cols { (c.col, c.row) } else { (c.row, c.col) };
+            let cell_at = |line: u32, along: u32| if lines_cols { CellRef::new(along, line) } else { CellRef::new(line, along) };
+            // What each side holds, read once (not once per line: a whole sheet painted visited every row 16,384 times)
+            let held_by_line = |sh: &gridcraft_model::Sheet, r: RangeRef| {
+                let mut m: HashMap<u32, Vec<u32>> = HashMap::new();
+                for (c, _) in sh.cells.iter_range(r) {
+                    let (l, a) = split(c);
+                    m.entry(l).or_default().push(a);
+                }
+                m
+            };
+            let crossing_styled = |sh: &gridcraft_model::Sheet| -> Vec<u32> {
+                if lines_cols {
+                    sh.rows.iter().filter(|(_, i)| i.style.is_some()).map(|(r, _)| *r).collect()
+                } else {
+                    sh.cols.iter().filter(|(_, i)| i.style.is_some()).map(|(c, _)| *c).collect()
+                }
+            };
+            let dest_sh = cx.wb.sheet(dest_sheet).ok_or(EngineError::NoDocument)?;
+            let dest_held = held_by_line(dest_sh, dest);
+            let mut crossing: BTreeSet<u32> = crossing_styled(dest_sh).into_iter().collect();
+            let src_held = if whole_src { held_by_line(src_sheet, src) } else { HashMap::new() };
+            if whole_src {
+                crossing.extend(crossing_styled(src_sheet));
+            }
+            let most = crate::pressure::max_cells();
+            let mut written: u64 = 0;
             for line in first..=last {
                 let sl = src_first + (line - first) % span;
-                // a position along the line, in the source and in the destination
-                let at = |along: u32, src_side: bool| -> CellRef {
-                    let along = if src_side && !whole_src { if lines_cols { src.start.row } else { src.start.col } } else { along };
-                    let l = if src_side { sl } else { line };
-                    if lines_cols { CellRef::new(along, l) } else { CellRef::new(l, along) }
+                // the source's format at a position along the line (one row picked up: that row's cell)
+                let src_style = |along: u32| {
+                    src_sheet.style_id(if whole_src {
+                        cell_at(sl, along)
+                    } else {
+                        cell_at(sl, if lines_cols { src.start.row } else { src.start.col })
+                    })
                 };
-                let intern = |cx: &mut crate::cmd::Ctx, st: gridcraft_model::StyleId| if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                let intern =
+                    |cx: &mut crate::cmd::Ctx, st: gridcraft_model::StyleId| if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
                 let line_style = if whole_src {
                     (if lines_cols { src_sheet.cols.get(&sl) } else { src_sheet.rows.get(&sl) }).and_then(|i| i.style)
                 } else {
-                    Some(src_sheet.style_id(at(0, true)))
+                    Some(src_style(0))
                 };
                 let line_style = line_style.map(|st| intern(cx, st));
-                // the cells the destination line holds, and those the source line formats when whole lines were picked up
-                let whole = |l: u32| if lines_cols { RangeRef::new(CellRef::new(0, l), CellRef::new(gridcraft_core::MAX_ROWS - 1, l)) } else { RangeRef::new(CellRef::new(l, 0), CellRef::new(l, gridcraft_core::MAX_COLS - 1)) };
-                let pos = |c: CellRef| if lines_cols { c.row } else { c.col };
-                let mut along: std::collections::BTreeSet<u32> = cx.wb.sheet(dest_sheet).map(|sh| sh.cells.iter_range(whole(line)).map(|(c, _)| pos(c)).collect()).unwrap_or_default();
-                if whole_src {
-                    along.extend(src_sheet.cells.iter_range(whole(sl)).map(|(c, _)| pos(c)));
+                let mut along: BTreeSet<u32> = crossing.clone();
+                along.extend(dest_held.get(&line).into_iter().flatten().copied());
+                along.extend(src_held.get(&sl).into_iter().flatten().copied());
+                written = written.saturating_add(along.len() as u64);
+                if written > most {
+                    return Err(EngineError::Other(crate::pressure::past_cells(
+                        &format!(
+                            "painting the formats over {} writes more than {most} cells (the cells there, and where rows or columns have their own format)",
+                            dest.a1()
+                        ),
+                        "paint fewer columns (or rows) at a time",
+                    )));
                 }
-                let styles: Vec<(CellRef, gridcraft_model::StyleId)> = along.into_iter().map(|a| (at(a, false), src_sheet.style_id(at(a, true)))).collect();
+                let styles: Vec<(CellRef, gridcraft_model::StyleId)> = along.into_iter().map(|a| (cell_at(line, a), src_style(a))).collect();
+                gridcraft_core::cancel::checkpoint();
                 let sh = cx.sheet_mut(dest_sheet)?;
                 let map = if lines_cols { &mut sh.cols } else { &mut sh.rows };
                 match line_style {

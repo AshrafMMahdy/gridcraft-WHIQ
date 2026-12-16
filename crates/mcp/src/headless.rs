@@ -84,6 +84,9 @@ impl Headless {
 }
 
 impl Backend for Headless {
+    fn take_notes(&mut self) -> Vec<String> {
+        self.session.take_memory_notes()
+    }
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let roots = self.roots.clone();
         file_access::confine(roots.as_ref(), || self.answer(method, params))

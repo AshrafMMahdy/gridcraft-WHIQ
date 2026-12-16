@@ -224,6 +224,13 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
     if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.protection.as_ref().is_some_and(|pr| !pr.format_cells)) {
         return Err(EngineError::Other("The cell or chart you're trying to change is on a protected sheet.".into()));
     }
+    // WHIQ (item 76): the areas formatted cell by cell (not whole lines) are bounded by the memory budget, together, said in words
+    // before any is formatted (it was refused past 4,000,000 cells, and rows past 100,000 were not re-fitted, without a word)
+    crate::pressure::cells_fit_or(
+        ranges.iter().filter(|r| !r.is_full_rows() && !r.is_full_cols()).map(|r| r.count()).sum(),
+        &format!("formatting {} cell by cell", ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",")),
+        "format whole columns or rows (their own format), or format in parts",
+    )?;
     edit(s, |cx| {
         let mut cache: std::collections::HashMap<StyleId, StyleId> = std::collections::HashMap::new();
         for r in &ranges {
@@ -244,8 +251,39 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                     map.entry(line).or_default().style = Some(new);
                 }
                 // Existing cells in those lines.
-                let cells: Vec<(CellRef, StyleId)> =
+                let mut cells: Vec<(CellRef, StyleId)> =
                     cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect()).unwrap_or_default();
+                // WHIQ (item 76): a row (a column) with its own format wins over the column's (the row's) on an empty cell, so Excel writes
+                // the cells where they cross the lines formatted; the whole sheet formatted changes those rows' own format instead.
+                if full_rows && full_cols {
+                    let styled: Vec<(u32, StyleId)> =
+                        cx.wb.sheet(sheet).map(|sh| sh.rows.iter().filter_map(|(r, i)| i.style.map(|st| (*r, st))).collect()).unwrap_or_default();
+                    for (row, cur) in styled {
+                        let new = *cache.entry(cur).or_insert_with(|| cx.wb.styles.derive(cur, &f));
+                        cx.sheet_mut(sheet)?.rows.entry(row).or_default().style = Some(new);
+                    }
+                } else if let Some(sh) = cx.wb.sheet(sheet) {
+                    let crossing: Vec<u32> = if full_cols {
+                        sh.rows.iter().filter(|(_, i)| i.style.is_some()).map(|(r, _)| *r).collect()
+                    } else {
+                        sh.cols.iter().filter(|(_, i)| i.style.is_some()).map(|(c, _)| *c).collect()
+                    };
+                    let lines = if full_cols { r.start.col..=r.end.col } else { r.start.row..=r.end.row };
+                    let n = crossing.len() as u64 * (u64::from(*lines.end()) - u64::from(*lines.start()) + 1);
+                    crate::pressure::cells_fit_or(
+                        n,
+                        &format!("formatting {}, where {} {} their own format", r.a1(), crossing.len(), if full_cols { "rows have" } else { "columns have" }),
+                        "format fewer columns (or rows) at a time",
+                    )?;
+                    for line in lines {
+                        for &x in &crossing {
+                            let c = if full_cols { CellRef::new(x, line) } else { CellRef::new(line, x) };
+                            if sh.cell(c).is_none() {
+                                cells.push((c, sh.style_id(c)));
+                            }
+                        }
+                    }
+                }
                 for (c, st) in &cells {
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
                     cx.sheet_mut(sheet)?.set_style(*c, new);
@@ -254,9 +292,6 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
                 continue;
             }
-            // WHIQ (item 76): bounded by the memory budget, said in words (it was refused past 4,000,000 cells, and rows past 100,000
-            // were not re-fitted, without a word)
-            crate::pressure::cells_fit_or(r.count(), &format!("formatting {} cell by cell", r.a1()), "format whole columns or rows (their own format), or format in parts")?;
             cx.fit_rows.extend((r.start.row..=r.end.row).map(|row| (sheet, row)));
             for c in r.iter() {
                 let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
@@ -393,10 +428,15 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
     if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.protection.as_ref().is_some_and(|pr| !pr.format_cells)) {
         return Err(EngineError::Other("The cell or chart you're trying to change is on a protected sheet.".into()));
     }
+    // WHIQ (item 76): bounded by the memory budget, every area together, said in words before any is drawn (it was "selection too
+    // large" past 2,000,000 cells)
+    crate::pressure::cells_fit_or(
+        ranges.iter().map(|r| r.count()).sum(),
+        &format!("borders on {}", ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",")),
+        "put borders on a smaller range, or in parts",
+    )?;
     edit(s, |cx| {
         for r in &ranges {
-            // WHIQ (item 76): bounded by the memory budget, said in words (it was "selection too large" past 2,000,000 cells)
-            crate::pressure::cells_fit_or(r.count(), &format!("borders on {}", r.a1()), "put borders on a smaller range, or in parts")?;
             for c in r.iter() {
                 let (top, bottom, left, right) = (c.row == r.start.row, c.row == r.end.row, c.col == r.start.col, c.col == r.end.col);
                 let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();

@@ -2363,13 +2363,16 @@ fn chart_trendlines_are_added_saved_and_removed() {
     s.execute("insert.chart", json!({"type": "line", "range": "A1:E7"})).unwrap();
     let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
     s.execute("chart.addElement", json!({"element": "trendline", "series": 1, "type": "linearForecast", "displayEquation": true})).unwrap();
-    s.execute("chart.addElement", json!({"element": "trendline", "series": 1, "type": "polynomial", "order": 9})).unwrap();
+    // Excel's 2..6 is refused in words outside it (it was clamped without a word)
+    let e = s.execute("chart.addElement", json!({"element": "trendline", "series": 1, "type": "polynomial", "order": 9})).unwrap_err().to_string();
+    assert!(e.contains("2 to 6") && e.contains("not 9"), "{e}");
+    s.execute("chart.addElement", json!({"element": "trendline", "series": 1, "type": "polynomial", "order": 6})).unwrap();
     s.execute("chart.addElement", json!({"element": "trendline", "series": 3, "type": "movingAverage", "period": 3})).unwrap();
     let c = chart(&s);
     assert!(c.series[0].trendlines.is_empty());
     let t = &c.series[1].trendlines;
     assert_eq!((t.len(), t[0].kind, t[0].forward, t[0].display_equation), (2, TrendlineKind::Linear, 2.0, true));
-    assert_eq!(t[1].kind, TrendlineKind::Polynomial(6), "order clamps to Excel's 2..6");
+    assert_eq!(t[1].kind, TrendlineKind::Polynomial(6));
     assert_eq!(c.series[3].trendlines[0].kind, TrendlineKind::MovingAverage(3));
     let info = s.execute("document.inspect", json!({})).unwrap();
     assert_eq!(info["sheets"][0]["charts"][0]["trendlines"], json!(["Linear", "Polynomial(6)", "MovingAverage(3)"]));
@@ -4010,12 +4013,20 @@ fn from_text_csv_keeps_formula_text_and_open_takes_signed_formulas() {
 #[test]
 fn item_76_limits_are_refused_in_words_or_gone() {
     let mut s = s();
-    s.execute("cell.set", json!({"cell": "A1", "input": "=1/0"})).unwrap();
+    // errorChecking lists every error cell of every sheet: past the old 10,000 (whose `break` also cut the sheets after it)
+    s.execute("range.fill", json!({"range": "A1:A10005", "input": "=1/0"})).unwrap();
     s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
     s.execute("cell.set", json!({"sheet": "Two", "cell": "B2", "input": "=NA()"})).unwrap();
     let r = s.execute("formulas.errorChecking", json!({})).unwrap();
-    let cells: Vec<String> = r["errors"].as_array().unwrap().iter().map(|e| format!("{}!{}", e["sheet"].as_str().unwrap(), e["cell"].as_str().unwrap())).collect();
-    assert!(cells.contains(&"Sheet1!A1".to_string()) && cells.contains(&"Two!B2".to_string()), "{cells:?}");
+    let cells: Vec<String> =
+        r["errors"].as_array().unwrap().iter().map(|e| format!("{}!{}", e["sheet"].as_str().unwrap(), e["cell"].as_str().unwrap())).collect();
+    assert_eq!(cells.len(), 10_006, "every error cell");
+    assert!(
+        cells.contains(&"Sheet1!A10005".to_string()) && cells.contains(&"Two!B2".to_string()),
+        "the last of the first sheet and the next sheet's"
+    );
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("edit.clearAll", json!({"range": "A1:A10005"})).unwrap();
     // charts: 20 to 10,000 points, refused outside (insert.chart took any size; a PivotChart clamped to 10)
     s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
     s.execute("range.setValues", json!({"range": "D1", "values": [["k", "v"], ["a", 1], ["b", 2]]})).unwrap();
@@ -4029,12 +4040,30 @@ fn item_76_limits_are_refused_in_words_or_gone() {
     let e = s.execute("draw.pen", json!({"width": 0})).unwrap_err().to_string();
     assert!(e.contains("above 0"), "{e}");
     // Go To Special keeps every area of what it found (it kept the first 2,000 and counted them all)
-    let rows: Vec<Vec<serde_json::Value>> = (0..2_100).map(|i| vec![if i % 2 == 0 { json!(i) } else { json!(null) }]).collect();
+    let rows: Vec<Vec<serde_json::Value>> = (0..5_000).map(|i| vec![if i % 2 == 0 { json!(i) } else { json!(null) }]).collect();
     s.execute("range.setValues", json!({"range": "H1", "values": rows})).unwrap();
-    s.execute("selection.set", json!({"range": "H1:H4200"})).unwrap();
+    s.execute("selection.set", json!({"range": "H1:H5000"})).unwrap();
     let r = s.execute("edit.goToSpecial", json!({"kind": "constants"})).unwrap();
-    assert_eq!(r["count"], json!(1_050));
-    assert_eq!(s.doc().unwrap().selection.ranges.len(), 1_050, "every area found is selected");
+    assert_eq!(r["count"], json!(2_500));
+    assert_eq!(s.doc().unwrap().selection.ranges.len(), 2_500, "every area found is selected");
+    // …and a whole sheet selected looks at what the sheet holds, within its used range, as Excel does
+    s.execute("selection.set", json!({"range": "A1:XFD1048576"})).unwrap();
+    let r = s.execute("edit.goToSpecial", json!({"kind": "constants"})).unwrap();
+    assert_eq!(r["count"], json!(2_506), "H's 2,500 and the chart data in D1:E3");
+    let r = s.execute("edit.goToSpecial", json!({"kind": "blanks"})).unwrap();
+    assert_eq!(r["count"], json!(5 * 4_999 - 2_506), "the blanks within the used range D1:H4999, not the whole sheet");
+    // a scenario summary of more than 255 result cells (255 was refused), and more than 255 sources consolidated
+    s.execute("range.setValues", json!({"range": "J1", "values": [[1], [2]]})).unwrap();
+    s.execute("data.scenarioAdd", json!({"name": "Base", "changing": "J1:J2"})).unwrap();
+    let r = s.execute("data.scenarioSummary", json!({"resultCells": "K1:K300"})).unwrap();
+    assert!(r.is_object(), "{r}");
+    let sources: Vec<String> = (1..=300).map(|i| format!("Sheet1!J{}", 1 + i % 2)).collect();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("data.consolidate", json!({"sources": sources, "destination": "M1"})).expect("300 sources");
+    // Excel's own ranges are refused in words, never clamped: a trendline's order, a header's length, a PivotTable style
+    let e = s.execute("pageLayout.headerFooter", json!({"header": "x".repeat(256)})).unwrap_err().to_string();
+    assert!(e.contains("at most 255 characters") && e.contains("256"), "{e}");
+    assert!(s.execute("pageLayout.headerFooter", json!({"header": "x".repeat(255)})).is_ok());
 }
 
 #[test]

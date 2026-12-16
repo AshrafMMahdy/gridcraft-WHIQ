@@ -1372,7 +1372,12 @@ fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     if data.len() as u64 > gridcraft_core::memory::budget() {
         return Err(bad(
             "insert.picture",
-            format!("the picture is {} MB and is held whole in memory, past this process's {} MB memory budget (--max-memory-mb): make it smaller (a lower resolution, or JPEG)", data.len() >> 20, gridcraft_core::memory::budget() >> 20),
+            format!(
+                "the picture is {} and is held whole in memory, past this process's {} memory budget ({}): make it smaller (a lower resolution, or JPEG)",
+                crate::pressure::mb(data.len() as u64),
+                crate::pressure::mb(gridcraft_core::memory::budget()),
+                gridcraft_core::memory::budget_source()
+            ),
         ));
     }
     let mime = str_param(p, "mime")
@@ -1449,7 +1454,7 @@ fn picture_size(w: Option<f32>, h: Option<f32>, own: (f32, f32), ratio: f32, loc
 // decode into an unbounded allocation.
 fn validate_cell_picture(data: &[u8]) -> Result<&'static str> {
     if data.len() > 16 * 1024 * 1024 {
-        return Err(bad("insert.picture", format!("a picture placed in a cell is at most 16 MiB, and this one is {} MiB: place it over the cells (placement: overCells), or make it smaller", data.len() >> 20)));
+        return Err(bad("insert.picture", format!("a picture placed in a cell is at most 16 MiB, and this one is {}: place it over the cells (placement: overCells), or make it smaller", crate::pressure::mb(data.len() as u64))));
     }
     let format = image::guess_format(data).map_err(|_| bad("insert.picture", "choose a valid PNG or JPEG picture"))?;
     let mime = match format {

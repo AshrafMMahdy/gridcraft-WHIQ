@@ -24,6 +24,9 @@ use serde_json::{Value as Json, json};
 use crate::cmd::print::{Look, anchor_rect, cell_look, numfmt_rgb, rgb_of};
 
 /// Rows of the first screenful (the window when the call names none).
+// AGREED LIMIT (owner, 2026-11-28): 100 rows and 30 columns — the window a preview draws when the call names none; any other is asked
+// for (row_count, col_count) and the answer names the next window — why: item 26 rule 4, defaults said (in the tool's description) —
+// arbitrary by agreement.
 pub const DEFAULT_ROWS: u32 = 100;
 /// Columns of the first screenful.
 pub const DEFAULT_COLS: u32 = 30;
@@ -574,7 +577,7 @@ impl SheetDraw<'_> {
                 if let Some(sp) = sh.sparklines.iter().find(|s| s.cell == rect_cell) {
                     let vals: Vec<Option<f64>> = match gridcraft_calc::evaluate(wb, self.si, sp.cell, &sp.source) {
                         // WHIQ (item 76): every point (the first 10,000 were drawn)
-        Value::Array(a) => a.data.iter().map(Value::as_f64).collect(),
+                        Value::Array(a) => a.data.iter().map(Value::as_f64).collect(),
                         v => vec![v.as_f64()],
                     };
                     let color = rgb_of(sp.color, wb).unwrap_or([0x15, 0x60, 0x82]);

@@ -16,10 +16,20 @@ fn the_memory_budget_bounds_cells_in_words_and_whole_columns_take_a_format() {
     s.execute("cell.set", json!({"cell": "C5", "input": "kept"})).unwrap();
     gridcraft_core::memory::set_budget(64 << 20);
     let most = gridcraft_engine::pressure::max_cells();
-    assert_eq!(most, (32 << 20) / gridcraft_model::CELL_BYTES, "the open workbook's half of the budget, a loaded cell's memory each");
-    // a fill past it: refused in words, naming the cells, the most and the budget, and the way to do it in parts
+    let held = gridcraft_engine::pressure::held_bytes();
+    assert!(held > 0, "the cells and the journal are counted");
+    assert_eq!(most, ((32 << 20) - held) / gridcraft_model::CELL_BYTES, "what still fits of the open workbook's half of the budget");
+    // a fill past it: refused in words, naming the cells, what fits and the budget, and the way to do it in parts
     let e = s.execute("range.fill", json!({"range": "A1:Z100000", "input": "1"})).unwrap_err().to_string();
-    assert!(e.contains("2600000 cells") && e.contains(&format!("{most} cells")) && e.contains("64 MB memory budget") && e.contains("in parts"), "{e}");
+    assert!(
+        e.contains("2600000 cells") && e.contains(&format!("{most} more fit now")) && e.contains("64 MB memory budget") && e.contains("in parts"),
+        "{e}"
+    );
+    // every area of the command together: two areas each under it, together past it, are refused before either is filled
+    let half = most / 2 + 10;
+    let e = s.execute("range.fill", json!({"range": format!("A1:A{half},C1:C{half}"), "input": "1"})).unwrap_err().to_string();
+    assert!(e.contains(&format!("{} cells", 2 * half)), "{e}");
+    assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A2").unwrap()).is_none(), "nothing was filled");
     // Format Painter: a refusal past the budget leaves the earlier pick-up as it was (review of item 78)
     s.execute_headless_all_read("edit.formatPainter", json!({"range": "B5", "sticky": true})).unwrap();
     let e = s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "E1:Z100000"})).unwrap_err().to_string();
@@ -36,4 +46,58 @@ fn the_memory_budget_bounds_cells_in_words_and_whole_columns_take_a_format() {
     assert_eq!(sh.value(CellRef::parse("C5").unwrap()), gridcraft_core::Value::text("kept"), "formats only");
     assert!(!bold("E1"), "only the columns painted");
     gridcraft_core::memory::set_budget(0);
+}
+
+/// WHIQ (item 76, review): whole columns painted write the cells where a row with its own format crosses them (the row's format
+/// would win there), take the source's own cells and formatted rows when whole columns were picked up, undo as one step, and a
+/// shape that does not fit from the cell clicked is refused in words, as Excel's paste refuses it.
+#[test]
+fn whole_columns_painted_as_excel_does() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let d = |s: &Session| s.doc().unwrap().wb.clone();
+    let bold = |s: &Session, c: &str| {
+        let wb = d(s);
+        let sh = wb.active().unwrap();
+        wb.styles.get(sh.style_id(CellRef::parse(c).unwrap())).font.bold
+    };
+    let italic = |s: &Session, c: &str| {
+        let wb = d(s);
+        let sh = wb.active().unwrap();
+        wb.styles.get(sh.style_id(CellRef::parse(c).unwrap())).font.italic
+    };
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    // row 7 has its own format: italic
+    s.execute("home.italic", json!({"range": "7:7"})).unwrap();
+    assert!(italic(&s, "C7"));
+    s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "C:D"})).unwrap();
+    assert!(bold(&s, "C7") && !italic(&s, "C7"), "the crossing cell takes the painted format, as Excel writes it");
+    assert!(bold(&s, "D1000") && italic(&s, "B7"), "the column's own format; row 7 elsewhere untouched");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!bold(&s, "C7") && italic(&s, "C7") && !bold(&s, "D1000"), "one undo step takes it all back");
+    // whole columns picked up: column A's own format, its cells, and its formatted rows go to F on another sheet
+    s.execute("home.underline", json!({"range": "A:A"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "y"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A3", "color": "#FFFF00"})).ok();
+    s.execute_headless_all_read("edit.formatPainter", json!({"range": "A:A"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute_headless_all_read("edit.formatPainter", json!({"apply": "Two!F:F"})).unwrap();
+    let wb = d(&s);
+    let two = wb.sheet(wb.sheet_index("Two").unwrap()).unwrap();
+    let src = wb.sheet(0).unwrap();
+    for c in ["1", "3", "7", "500"] {
+        let (a, f) = (CellRef::parse(&format!("A{c}")).unwrap(), CellRef::parse(&format!("F{c}")).unwrap());
+        assert_eq!(wb.styles.get(two.style_id(f)), wb.styles.get(src.style_id(a)), "F{c} shows what A{c} shows");
+    }
+    // a shape that runs past the sheet's end from the cell clicked is refused in words
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute_headless_all_read("edit.formatPainter", json!({"range": "A:A", "sticky": true})).unwrap();
+    let e = s.execute_headless_all_read("edit.formatPainter", json!({"apply": "D5"})).unwrap_err().to_string();
+    assert!(e.contains("do not fit from D5") && e.contains("whole columns go on whole columns"), "{e}");
+    let r = s.execute_headless_all_read("edit.formatPainter", json!({"apply": "D1"})).unwrap();
+    assert_eq!(r["applied"], json!("Sheet1!D:D"), "from row 1 the whole column fits: {r}");
+    // the whole sheet painted from one row: what it holds and its formatted rows, not every position
+    s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "A1:XFD1048576"})).unwrap();
+    assert!(bold(&s, "XFD7") && bold(&s, "Z1048576"));
 }

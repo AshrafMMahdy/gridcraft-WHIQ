@@ -1121,8 +1121,10 @@ fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
         for r in &dv.ranges {
             let r = sh.used_range().and_then(|u| r.intersection(&u));
             let Some(r) = r else { continue };
-            // WHIQ (item 76): every cell of the rule's range (its first 100,000 were checked, the rest left uncircled without a word)
-            for c in r.iter() {
+            // WHIQ (item 76): every cell of the rule's range (its first 100,000 were checked, the rest left uncircled without a word);
+            // only a held cell has an entry to check, so those are read, not every position of the range
+            let held: Vec<CellRef> = sh.cells.iter_range(r).map(|(c, _)| c).collect();
+            for c in held {
                 let text = sh.input_text(c);
                 if !text.is_empty() && check_validation(&d.wb, sheet, c, &text).is_some() {
                     bad_cells.push(c.a1());
