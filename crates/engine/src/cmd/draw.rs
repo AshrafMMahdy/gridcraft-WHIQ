@@ -34,9 +34,19 @@ fn pen(s: &mut Session, p: &Json) -> Result<Json> {
         s.draw_color = c.to_string();
     }
     if let Some(w) = f64_param(p, "width") {
-        s.draw_width = w.clamp(0.5, 40.0) as f32;
+        s.draw_width = pen_width("draw.pen", w)?;
     }
     Ok(json!({"tool": s.draw_tool, "color": s.draw_color, "width": s.draw_width}))
+}
+
+/// WHIQ (item 76): a pen width is any positive number of points (it was clamped to 0.5–40 without a word, and a stroke kept only
+/// its first 20,000 points).
+fn pen_width(cmd: &str, w: f64) -> Result<f32> {
+    if w.is_finite() && w > 0.0 {
+        Ok(w as f32)
+    } else {
+        Err(bad(cmd, format!("`width` is the pen's width in points, a number above 0 (it was {w})")))
+    }
 }
 
 fn eraser(s: &mut Session, p: &Json) -> Result<Json> {
@@ -56,7 +66,6 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
             a.iter()
                 .filter_map(|q| Some([q.get(0)?.as_f64()?, q.get(1)?.as_f64()?]))
                 .filter(|q| q[0].is_finite() && q[1].is_finite())
-                .take(20_000)
                 .collect()
         })
         .unwrap_or_default();
@@ -69,7 +78,10 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     let maxy = pts.iter().map(|q| q[1]).fold(f64::NEG_INFINITY, f64::max);
     let color =
         str_param(p, "color").map(str::to_string).unwrap_or_else(|| if s.draw_color.is_empty() { "#1F5FC9".into() } else { s.draw_color.clone() });
-    let width = f64_param(p, "width").map(|w| w as f32).unwrap_or(if s.draw_width <= 0.0 { 2.0 } else { s.draw_width }).clamp(0.5, 40.0);
+    let width = match f64_param(p, "width") {
+        Some(w) => pen_width("draw.stroke", w)?,
+        None => if s.draw_width <= 0.0 { 2.0 } else { s.draw_width },
+    };
     let d = s.doc()?;
     let si = d.wb.active_sheet;
     let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;

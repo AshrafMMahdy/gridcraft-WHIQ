@@ -42,7 +42,9 @@ fn numbers_in(sh: &Sheet, ranges: &[RangeRef]) -> (Vec<f64>, HashMap<String, usi
             Some(x) => x,
             None => continue,
         };
-        for c in r.iter().take(2_000_000) {
+        // WHIQ (item 76): every cell of the range (its first 2,000,000 were read, the rest left out of the rule's statistics without a
+        // word); the cells are in memory already, and the statistics take no more than they do
+        for c in r.iter() {
             let v = sh.value(c);
             if let Value::Number(n) = v {
                 nums.push(n);

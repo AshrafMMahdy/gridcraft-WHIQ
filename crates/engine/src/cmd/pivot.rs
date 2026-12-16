@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Recommended PivotTables",
             ["Insert", "Tables"],
             None,
-            "{source?, apply?: index, destination?} → suggestions [{index, title, rows, columns, values}]; with apply, creates that one",
+            "{source?, apply?: index, destination?} → up to 5 suggestions [{index, title, rows, columns, values}] (a text field with more than 1,000 distinct items is not taken as a category); with apply, creates that one",
             has_doc,
             recommended
         ),
@@ -61,7 +61,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             insert_pivot_chart
         ),
-        cmd!(query "pivot.fields", "PivotTable Fields", [], None, "{pivot?} → source fields (name, numeric, date, samples, areas) and the current layout", has_doc, fields),
+        cmd!(query "pivot.fields", "PivotTable Fields", [], None, "{pivot?} → source fields (name, numeric, date, samples: its first 5 distinct items, areas) and the current layout", has_doc, fields),
         cmd!(query "pivot.fieldList", "Field List", ["PivotTable Analyze", "Show"], None, "{pivot?} (same as pivot.fields)", has_doc, fields),
         cmd!(query "pivot.list", "PivotTables", [], None, "{} → every PivotTable in the workbook", has_doc, list),
         cmd!(
@@ -421,7 +421,8 @@ fn unique_value_name(pt: &PivotTable, base: &str, except: Option<usize>) -> Stri
     if !taken(base) {
         return base.to_string();
     }
-    (2..10_000).map(|k| format!("{base}{k}")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
+    // WHIQ (item 76): the first free suffix, however many are taken (it gave up at 10,000 and reused the name)
+    (2..).map(|k: u64| format!("{base}{k}")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
 }
 
 fn auto_name(f: PivotFunc, field: &str) -> String {
@@ -615,7 +616,8 @@ fn next_pivot_id(wb: &Workbook) -> u32 {
 
 fn field_list(v: Option<&Json>) -> Vec<Json> {
     match v {
-        Some(Json::Array(a)) => a.iter().take(512).cloned().collect(),
+        // WHIQ (item 76): every field sent (the first 512 were kept without a word); the areas' own limits refuse what is too many
+        Some(Json::Array(a)) => a.to_vec(),
         Some(Json::String(s)) => vec![Json::String(s.clone())],
         _ => vec![],
     }
@@ -801,6 +803,8 @@ fn fields(s: &mut Session, p: &Json) -> Result<Json> {
                     "name": h,
                     "numeric": src.numeric.get(c).copied().unwrap_or(false),
                     "date": src.dates.get(c).copied().unwrap_or(false),
+                    // AGREED LIMIT (owner, 2026-11-28): 5 sample items a field — said in the command's description — why: item 26 rule 4,
+                    // "Defaults - agreed" (classified in item 76) — arbitrary by agreement.
                     "samples": pv::distinct_labels(&d.wb, src, c, PivotDateGroup::None, 5),
                     "areas": areas,
                 })
@@ -1099,9 +1103,6 @@ fn filter(s: &mut Session, p: &Json) -> Result<Json> {
     let selected: Option<Vec<String>> = match any_param(p, "selected") {
         None | Some(Json::Null) => None,
         Some(Json::Array(a)) => {
-            if a.len() > 100_000 {
-                return Err(bad(C, "too many items"));
-            }
             let v: Vec<String> = a
                 .iter()
                 .map(|x| match x {
@@ -1210,7 +1211,8 @@ fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
     let field = str_param(p, "field").ok_or_else(|| bad(C, "missing `field`"))?.to_string();
     let on = bool_param(p, "collapse").unwrap_or(true);
     let items: Option<Vec<String>> =
-        any_param(p, "items").and_then(Json::as_array).map(|a| a.iter().take(100_000).filter_map(|x| x.as_str().map(str::to_string)).collect());
+        // WHIQ (item 76): every item sent, and every item of the field when none is (each was cut at 100,000 without a word)
+        any_param(p, "items").and_then(Json::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
     update(s, p, |pt, src, wb| {
         let all = match &items {
             Some(v) => v.clone(),
@@ -1218,7 +1220,7 @@ fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
                 let f = pt.rows.iter().chain(pt.columns.iter()).find(|f| f.source_col.eq_ignore_ascii_case(&field));
                 let g = f.map(|f| f.date_group).unwrap_or_default();
                 match src.col(&field) {
-                    Some(c) => pv::distinct_labels(wb, src, c, g, 100_000),
+                    Some(c) => pv::distinct_labels(wb, src, c, g, usize::MAX),
                     None => vec![],
                 }
             }
@@ -1259,9 +1261,6 @@ fn layout(s: &mut Session, p: &Json) -> Result<Json> {
         _ => None,
     };
     let style = str_param(p, "style").map(str::to_string);
-    if style.as_ref().is_some_and(|s| s.len() > 64) {
-        return Err(bad(C, "style name too long"));
-    }
     let gr = bool_param(p, "grandTotalsRows");
     let gc = bool_param(p, "grandTotalsCols");
     let hd = bool_param(p, "showHeaders");
@@ -1468,8 +1467,9 @@ fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
             cell: at,
             dx: 0.0,
             dy: 0.0,
-            width: f64_param(p, "width").unwrap_or(480.0).clamp(10.0, 10_000.0) as f32,
-            height: f64_param(p, "height").unwrap_or(288.0).clamp(10.0, 10_000.0) as f32,
+            // WHIQ (item 76): the agreed 20–10,000 points of every chart, refused in words (it was clamped to 10–10,000 without a word)
+            width: crate::cmd::insert::chart_size("pivot.chart", "width", f64_param(p, "width").unwrap_or(480.0))?,
+            height: crate::cmd::insert::chart_size("pivot.chart", "height", f64_param(p, "height").unwrap_or(288.0))?,
             mode: anchor_mode_param(p).unwrap_or_default(),
         },
         title,
@@ -1501,6 +1501,9 @@ fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
 fn suggestions(wb: &Workbook, src: &pv::Source) -> Vec<Json> {
     let n = src.headers.len();
     let h = |i: usize| src.headers.get(i).cloned().unwrap_or_default();
+    // AGREED LIMIT (owner, 2026-11-28): a category field has at most 1,000 distinct items, and at most 5 PivotTables are recommended —
+    // the Recommended PivotTables' own choice, said in the command's description — why: item 26 rules 4 and 7 (a feature's default,
+    // an analysis threshold said where it is used; classified in item 76) — arbitrary by agreement.
     let distinct = |i: usize| pv::distinct_labels(wb, src, i, PivotDateGroup::None, 1001).len();
     let records = src.rows.len().max(1);
     let is_num = |i: usize| src.numeric.get(i).copied().unwrap_or(false);

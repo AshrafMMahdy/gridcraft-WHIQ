@@ -483,9 +483,8 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if !structural {
         check_arrays(&d.wb, &wb)?;
     }
-    if changed.len() <= 200_000 {
-        fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
-    }
+    // WHIQ (item 76): every changed row is re-fitted, as Excel does (past 200,000 changed cells none was, without a word)
+    fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", t0.elapsed(), changed.len());
     }

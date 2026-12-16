@@ -498,15 +498,14 @@ fn show_formulas(s: &mut Session, p: &Json) -> Result<Json> {
 fn error_checking(s: &mut Session, _: &Json) -> Result<Json> {
     let d = s.doc()?;
     let mut out = Vec::new();
+    // WHIQ (item 76): every error cell of every sheet (it stopped at 10,000 — and its `break` left only the sheet in hand, so the
+    // next sheets' were listed past it); the answer's size is the platform's long-result rule
     for sh in &d.wb.sheets {
         for (c, cell) in sh.cells.iter() {
             if let Some(e) = cell.value.as_error() {
                 out.push(
                     json!({"sheet": sh.name, "cell": c.a1(), "error": e.as_str(), "formula": cell.formula.as_ref().map(|f| format!("={}", f.text))}),
                 );
-            }
-            if out.len() >= 10_000 {
-                break;
             }
         }
     }
@@ -538,7 +537,8 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
             nodes.push(e.clone());
         }
     });
-    for e in nodes.into_iter().rev().take(200) {
+    // WHIQ (item 76): every step (the first 200 were shown, the rest left out without a word)
+    for e in nodes.into_iter().rev() {
         let v = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, &e);
         steps.push(json!({"expression": gridcraft_formula::print(&e), "value": crate::cmd::inspect::value_json(&v)}));
     }

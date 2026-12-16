@@ -246,9 +246,9 @@ fn do_sort(s: &mut Session, r: RangeRef, header: bool, keys: Vec<SortKey>, by_co
     } else {
         r
     };
-    if body.count() > 20_000_000 {
-        return Err(bad("data.sort", "range too large"));
-    }
+    // WHIQ (item 76): the rows are held while sorted — bounded by the memory budget, said in words (it was "range too large" past
+    // 20,000,000 cells)
+    crate::pressure::cells_fit_or(body.count(), &format!("sorting {}", body.a1()), "sort the rows that hold data (the sheet's used range), or sort in parts")?;
     let sheet = s.doc()?.wb.active_sheet;
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(Json::Null) };
@@ -705,7 +705,8 @@ pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> Vec<(String, bool
     let off = col.saturating_sub(af.range.start.col);
     let selected: Option<&FilterCriterion> = af.criteria.iter().find(|(o, _)| *o == off).map(|(_, c)| c);
     let mut seen = std::collections::BTreeMap::new();
-    for row in af.range.start.row + 1..=af.range.end.row.min(af.range.start.row + 1_000_000) {
+    // WHIQ (item 76): every row of the list (its first 1,000,000 were read)
+    for row in af.range.start.row + 1..=af.range.end.row {
         let c = CellRef::new(row, col);
         let v = sh.value(c);
         let t = if v.is_empty() { "(Blanks)".to_string() } else { crate::display::cell_text(wb, sh, c) };
@@ -1120,7 +1121,8 @@ fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
         for r in &dv.ranges {
             let r = sh.used_range().and_then(|u| r.intersection(&u));
             let Some(r) = r else { continue };
-            for c in r.iter().take(100_000) {
+            // WHIQ (item 76): every cell of the rule's range (its first 100,000 were checked, the rest left uncircled without a word)
+            for c in r.iter() {
                 let text = sh.input_text(c);
                 if !text.is_empty() && check_validation(&d.wb, sheet, c, &text).is_some() {
                     bad_cells.push(c.a1());

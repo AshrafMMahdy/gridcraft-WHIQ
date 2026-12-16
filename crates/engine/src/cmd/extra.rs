@@ -1114,9 +1114,8 @@ fn checkbox(s: &mut Session, p: &Json) -> Result<Json> {
     let si = target_sheet(s, p)?;
     edit(s, |cx| {
         for r in &ranges {
-            if r.count() > 100_000 {
-                return Err(bad("insert.checkbox", "range too large"));
-            }
+            // WHIQ (item 76): bounded by the memory budget, said in words (it was "range too large" past 100,000 cells)
+            crate::pressure::cells_fit_or(r.count(), &format!("checkboxes in {}", r.a1()), "add them to the rows that hold data, or in parts")?;
             for c in r.iter() {
                 let st = cx.wb.sheet(si).map(|sh| sh.style_id(c)).unwrap_or_default();
                 let new = cx.wb.styles.derive(st, |s| {
@@ -1144,7 +1143,12 @@ fn toggle_checkbox(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let cells: Vec<CellRef> = match cell_param_on(s, p, "cell", si)? {
         Some(c) => vec![c],
-        None => d.selection.ranges.iter().flat_map(|r| r.iter().take(100_000).collect::<Vec<_>>()).collect(),
+        // WHIQ (item 76): every selected cell (the first 100,000 of each area were toggled, the rest left without a word), bounded by the
+        // memory budget and said in words
+        None => {
+            crate::pressure::cells_fit_or(d.selection.ranges.iter().map(|r| r.count()).sum(), "toggling the selected checkboxes", "select fewer cells")?;
+            d.selection.ranges.iter().flat_map(|r| r.iter().collect::<Vec<_>>()).collect()
+        }
     };
     edit(s, |cx| {
         for c in cells {

@@ -22,6 +22,33 @@ pub fn share() -> u64 {
     gridcraft_core::memory::budget() / 2
 }
 
+/// WHIQ (item 76): the most cells a command may hold or write at once — those that fit in the open workbook's share of the
+/// memory budget, at the memory a loaded cell takes ([`gridcraft_model::CELL_BYTES`], the estimate memory pressure uses). Every
+/// command that holds or writes cells in proportion to a range it is given is bounded by this, not by a fixed count.
+pub fn max_cells() -> u64 {
+    (share() / gridcraft_model::CELL_BYTES).max(1)
+}
+
+/// WHIQ (item 76): `Err` in words when `n` cells (what `what` would hold or write) are past [`max_cells`]: the count, the most
+/// this process holds and why, and `instead` — the way to do it in parts. It replaces the fixed counts (2,000,000 to 20,000,000
+/// cells) that cut such work without a word or refused it as "range too large".
+pub fn cells_fit(n: u64, what: &str, instead: &str) -> Result<(), String> {
+    let max = max_cells();
+    if n <= max {
+        return Ok(());
+    }
+    Err(format!(
+        "{what} takes {n} cells, more than this process holds at once: {max} cells, the open workbook's half of the {} MB memory \
+budget (--max-memory-mb, set by the platform from the machine's memory), so nothing was done: {instead}",
+        gridcraft_core::memory::budget() >> 20
+    ))
+}
+
+/// [`cells_fit`] as the engine's error.
+pub(crate) fn cells_fit_or(n: u64, what: &str, instead: &str) -> Result<(), EngineError> {
+    cells_fit(n, what, instead).map_err(EngineError::Other)
+}
+
 /// Commands that never read a sheet's cells, so a sheet too large to read is no reason to refuse
 /// them (saving it, closing it, moving to another sheet).
 fn needs_no_cells(id: &str) -> bool {
@@ -124,6 +151,21 @@ impl Session {
             }
             if let Some((wb, ..)) = &mut self.format_painter {
                 swap_in(wb, &swaps, &mut done, &mut keep);
+            }
+        }
+        // WHIQ (item 76): still past the memory budget with the sheets moved out: the action journal lets its oldest half go — never a
+        // step of a recording in progress, whose start moves with it — and that is said
+        if gridcraft_core::memory::check("").is_err() {
+            let keep_from = self.recording.unwrap_or(self.journal.len());
+            let n = (self.journal.len() / 2).min(keep_from);
+            if n > 0 {
+                self.journal.drain(..n);
+                if let Some(r) = self.recording.as_mut() {
+                    *r -= n;
+                }
+                self.memory_notes.push(format!(
+                    "the oldest {n} commands of the action journal were let go to keep this process within its memory budget (--max-memory-mb); a recording in progress keeps every step"
+                ));
             }
         }
         for n in notes {

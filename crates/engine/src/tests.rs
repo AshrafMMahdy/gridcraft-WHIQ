@@ -2312,7 +2312,9 @@ fn whole_sheet_selection_stays_within_the_data() {
     s.execute("selection.set", json!({"range": "A1:XFD1048576"})).unwrap();
     s.execute("edit.fillUp", json!({})).unwrap();
     assert_eq!(v(&s, "A1"), Value::Number(5.0));
-    assert!(s.execute("edit.fillDown", json!({"range": "A1:Z1000000"})).is_err(), "too large to fill");
+    // WHIQ (item 76): bounded by the memory budget (not 5,000,000 cells), refused in words past it
+    let e = s.execute("edit.fillDown", json!({"range": "A1:XFC1048575"})).unwrap_err().to_string();
+    assert!(e.contains("memory budget") && e.contains("in parts"), "{e}");
     assert!(s.execute("edit.autoFill", json!({"source": "A1:XFD1048576", "target": "A1"})).is_err(), "too large to fill");
     s.execute("range.setValues", json!({"range": "D1", "values": [[1], [1], [2]]})).unwrap();
     let r = s.execute("data.removeDuplicates", json!({"range": "D:D", "header": false})).unwrap();
@@ -4003,18 +4005,63 @@ fn from_text_csv_keeps_formula_text_and_open_takes_signed_formulas() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// WHIQ (review of item 78): a refused paste leaves the pick-up as it was; `sticky` with a paste keeps or ends sticky mode
+// WHIQ (item 76): what a limit sweep found — every error of every sheet; a name may refer to a name to any depth, a loop said;
+// chart sizes and margins refused in words, not clamped; Go To Special keeps every area; a pen width is any positive number
 #[test]
-fn format_painter_keeps_its_state_on_a_refusal() {
+fn item_76_limits_are_refused_in_words_or_gone() {
     let mut s = s();
-    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
-    s.execute("home.bold", json!({"range": "A1"})).unwrap();
-    s.execute_headless_all_read("edit.formatPainter", json!({"range": "B5", "sticky": true})).unwrap();
-    let e = s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "A1:Z100000"})).unwrap_err().to_string();
-    assert!(e.contains("at most 2,000,000 cells"), "{e}");
-    let held = s.format_painter.clone().unwrap();
-    assert_eq!((held.2, held.3), (RangeRef::parse("B5").unwrap(), true), "the earlier pick-up stays");
-    let r = s.execute_headless_all_read("edit.formatPainter", json!({"apply": "C1", "sticky": false})).unwrap();
-    assert_eq!(r["sticky"], false, "{r}");
-    assert!(s.format_painter.is_none());
+    s.execute("cell.set", json!({"cell": "A1", "input": "=1/0"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("cell.set", json!({"sheet": "Two", "cell": "B2", "input": "=NA()"})).unwrap();
+    let r = s.execute("formulas.errorChecking", json!({})).unwrap();
+    let cells: Vec<String> = r["errors"].as_array().unwrap().iter().map(|e| format!("{}!{}", e["sheet"].as_str().unwrap(), e["cell"].as_str().unwrap())).collect();
+    assert!(cells.contains(&"Sheet1!A1".to_string()) && cells.contains(&"Two!B2".to_string()), "{cells:?}");
+    // charts: 20 to 10,000 points, refused outside (insert.chart took any size; a PivotChart clamped to 10)
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["k", "v"], ["a", 1], ["b", 2]]})).unwrap();
+    let e = s.execute("insert.chart", json!({"range": "D1:E3", "width": 5})).unwrap_err().to_string();
+    assert!(e.contains("from 20 to 10,000"), "{e}");
+    // margins: 0 to 20 inches, refused (pageLayout.margins clamped them)
+    let e = s.execute("pageLayout.margins", json!({"left": 25})).unwrap_err().to_string();
+    assert!(e.contains("from 0 to 20") && e.contains("got 25"), "{e}");
+    // a pen width is any positive number; zero is refused in words
+    assert!(s.execute("draw.pen", json!({"on": true, "width": 60})).unwrap()["width"].as_f64() == Some(60.0));
+    let e = s.execute("draw.pen", json!({"width": 0})).unwrap_err().to_string();
+    assert!(e.contains("above 0"), "{e}");
+    // Go To Special keeps every area of what it found (it kept the first 2,000 and counted them all)
+    let rows: Vec<Vec<serde_json::Value>> = (0..2_100).map(|i| vec![if i % 2 == 0 { json!(i) } else { json!(null) }]).collect();
+    s.execute("range.setValues", json!({"range": "H1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "H1:H4200"})).unwrap();
+    let r = s.execute("edit.goToSpecial", json!({"kind": "constants"})).unwrap();
+    assert_eq!(r["count"], json!(1_050));
+    assert_eq!(s.doc().unwrap().selection.ranges.len(), 1_050, "every area found is selected");
+}
+
+#[test]
+fn a_pivot_source_name_may_chain_and_a_loop_is_said() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["k", "v"], ["a", 1], ["b", 2]]})).unwrap();
+    for (n, to) in [("One", "=Two"), ("Two", "=Three"), ("Three", "=Four"), ("Four", "=Five"), ("Five", "=Sheet1!$A$1:$B$3")] {
+        s.execute("formulas.defineName", json!({"name": n, "refersTo": to})).unwrap();
+    }
+    s.execute("insert.pivotTable", json!({"source": "One", "destination": "new"})).expect("a name five names deep is a source, as in Excel");
+    s.execute("formulas.defineName", json!({"name": "Loop1", "refersTo": "=Loop2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Loop2", "refersTo": "=Loop1"})).unwrap();
+    let e = s.execute("insert.pivotTable", json!({"source": "Loop1", "destination": "new"})).unwrap_err().to_string();
+    assert!(e.contains("refers back to itself"), "{e}");
+}
+
+// WHIQ (item 76): a picture a render cannot draw is said in its answer (`not_drawn`); it was left out without a word
+#[test]
+fn a_picture_past_the_drawing_bounds_is_said() {
+    let mut s = s();
+    // a PNG whose header claims 10,000 x 10,000 pixels: past the 60 million a floating picture is drawn within
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+    png.extend_from_slice(&10_000u32.to_be_bytes());
+    png.extend_from_slice(&10_000u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    s.execute("insert.picture", json!({"base64": crate::io::base64_encode(&png), "at": "B2", "width": 100, "height": 100})).unwrap();
+    let r = s.execute("file.renderPng", json!({"range": "A1:F10"})).unwrap();
+    let n = r["not_drawn"].as_array().map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(n.iter().any(|x| x.contains("10000 x 10000 pixels") && x.contains("60 million")), "{r}");
 }

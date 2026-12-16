@@ -17,6 +17,9 @@ fn parsed(code: &str) -> NumberFormat {
     // Parse outside the lock, so a slow code never blocks the other threads' lookups.
     let f = NumberFormat::parse(code);
     let mut m = lock();
+    // AGREED LIMIT (owner, 2026-11-28): 4,096 parsed number formats are kept, then the cache starts again — nothing anyone sees changes —
+    // why: item 26 rule 5, "Timers, memory, and safety - agreed" (classified in item 76) — necessary because a workbook can hold any
+    // number of formats and the cache must not grow with them.
     if m.len() > 4096 {
         m.clear();
     }

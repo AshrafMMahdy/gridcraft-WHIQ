@@ -573,7 +573,8 @@ impl SheetDraw<'_> {
                 }
                 if let Some(sp) = sh.sparklines.iter().find(|s| s.cell == rect_cell) {
                     let vals: Vec<Option<f64>> = match gridcraft_calc::evaluate(wb, self.si, sp.cell, &sp.source) {
-                        Value::Array(a) => a.data.iter().take(10_000).map(Value::as_f64).collect(),
+                        // WHIQ (item 76): every point (the first 10,000 were drawn)
+        Value::Array(a) => a.data.iter().map(Value::as_f64).collect(),
                         v => vec![v.as_f64()],
                     };
                     let color = rgb_of(sp.color, wb).unwrap_or([0x15, 0x60, 0x82]);
@@ -989,6 +990,8 @@ pub fn render(wb: &Workbook, o: &Options) -> Result<Json, String> {
                     // A sheet still on disk is read for its first screenful only when small.
                     let small = other.cells.is_resident() || other.cells.loaded_bytes() <= COLD_SHEET_BYTES;
                     let first = Options { sheet: Some(*i), ..Options::default() };
+                    // AGREED LIMIT (owner, 2026-11-28): the first screenful of each other tab is 50 rows by 26 columns, said in the
+                    // answer's window — why: item 26 rule 4, "Defaults - agreed" (classified in item 76) — arbitrary by agreement.
                     let ow = if small && others > 0 { Some(window(other, &first, others, (50, 26))) } else { None };
                     let n = ow.map_or(u64::MAX, |ow| u64::from(ow.r1 - ow.r0 + 1) * u64::from(ow.c1 - ow.c0 + 1));
                     if let Some(ow) = ow.filter(|_| others >= n) {

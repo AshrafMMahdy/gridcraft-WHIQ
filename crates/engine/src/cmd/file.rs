@@ -140,6 +140,9 @@ fn adopt_opened(
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
     if !shown.is_empty() {
+        // AGREED LIMIT (owner, 2026-11-28): the desktop's message box shows 5 import warnings and counts the rest (the answer's
+        // `warnings` holds every one) — why: item 26 rules 3 and 8 (a list shown with its count; the desktop app) (classified in item
+        // 76) — arbitrary by agreement.
         let mut message = shown.iter().take(5).copied().collect::<Vec<_>>().join("\n\n");
         if shown.len() > 5 {
             message.push_str(&format!("\n\n{} additional import warnings.", shown.len() - 5));

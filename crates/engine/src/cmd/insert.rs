@@ -63,7 +63,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Chart",
             ["Insert", "Charts"],
             None,
-            "{range?: one block \"A1:D9\", or areas over the same rows or columns as Excel's selection of several (\"A1:A9,D1:D9\": the first the categories, each other a series), sheet?: the sheet the chart goes on when the range is on another (default: the range's sheet), type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers|lines, title?, xTitle?, yTitle?, y2Title?, series?: [{type?, secondary?, name?: text, or \"=Sheet1!$B$1\" for a cell, color?}] (by series order; a secondary series makes a dual-axis combo), at?: \"H2\", width?, height?, scatter only: line?: bool, markers?: bool, lineWidth?: pt, color?: \"#RRGGBB\"}",
+            "{range?: one block \"A1:D9\", or areas over the same rows or columns as Excel's selection of several (\"A1:A9,D1:D9\": the first the categories, each other a series), sheet?: the sheet the chart goes on when the range is on another (default: the range's sheet), type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers|lines, title?, xTitle?, yTitle?, y2Title?, series?: [{type?, secondary?, name?: text, or \"=Sheet1!$B$1\" for a cell, color?}] (by series order; a secondary series makes a dual-axis combo), at?: \"H2\", width?, height?: points, 20 to 10,000 (default 480 x 288), scatter only: line?: bool, markers?: bool, lineWidth?: pt, color?: \"#RRGGBB\"}",
             has_doc,
             insert_chart
         ),
@@ -119,7 +119,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Picture",
             ["Insert", "Illustrations"],
             None,
-            "{path? | base64?: \"...\", mime?, at?: \"B2\", width?, height?, alt?, mode?: moveOnly|moveAndSize|absolute, placement?: cell|overCells, lockAspect?: bool (default true: one side follows the other; both given, the width wins)}",
+            "{path? | base64?: \"...\", mime?, at?: \"B2\", width?, height?, alt?, mode?: moveOnly|moveAndSize|absolute, placement?: cell|overCells, lockAspect?: bool (default true: one side follows the other; both given, the width wins)} — a picture is held whole in memory (at most this process's memory budget); a picture placed in a cell is a PNG or JPEG of at most 16 MiB, 8,192 pixels a side and 16 million pixels",
             has_doc,
             insert_picture
         ),
@@ -147,7 +147,7 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
         cmd!("shape.setText", "Edit Text Box", [], None, "{id: textBox id, text: string}", has_doc, shape_set_text),
         cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape, id}", has_doc, delete_object),
-        cmd!("object.move", "Move Object", [], None, "{kind: chart|image|shape, id, at?: \"C3\", dx?, dy?, width?, height?, lockAspect?: bool (an image: default true — one side follows the other; both given, the width wins)}", has_doc, move_object),
+        cmd!("object.move", "Move Object", [], None, "{kind: chart|image|shape, id, at?: \"C3\", dx?, dy?, width?: 1 to 10,000 points (a chart 20 to 10,000), height?: 0 to 10,000 (a chart 20 to 10,000), lockAspect?: bool (an image: default true — one side follows the other; both given, the width wins)}", has_doc, move_object),
         cmd!(
             "object.setAnchorMode",
             "Object Properties",
@@ -915,8 +915,9 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
             cell: at,
             dx: 0.0,
             dy: 0.0,
-            width: f64_param(p, "width").unwrap_or(480.0) as f32,
-            height: f64_param(p, "height").unwrap_or(288.0) as f32,
+            // WHIQ (item 76): the agreed 20–10,000 points, checked here too (insert.chart took any size)
+            width: chart_size("insert.chart", "width", f64_param(p, "width").unwrap_or(480.0))?,
+            height: chart_size("insert.chart", "height", f64_param(p, "height").unwrap_or(288.0))?,
             mode: anchor_mode_param(p).unwrap_or_default(),
         },
         title,
@@ -1366,8 +1367,13 @@ fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
             Ok(json!({"cell": at.a1(), "placement": "cell"}))
         });
     }
-    if data.len() > 64 * 1024 * 1024 {
-        return Err(bad("insert.picture", "image larger than 64 MB"));
+    // WHIQ (item 76): a picture is held whole in memory, so it is bounded by this process's memory budget, said in words (it was
+    // "image larger than 64 MB", a number of no one's)
+    if data.len() as u64 > gridcraft_core::memory::budget() {
+        return Err(bad(
+            "insert.picture",
+            format!("the picture is {} MB and is held whole in memory, past this process's {} MB memory budget (--max-memory-mb): make it smaller (a lower resolution, or JPEG)", data.len() >> 20, gridcraft_core::memory::budget() >> 20),
+        ));
     }
     let mime = str_param(p, "mime")
         .map(str::to_string)
@@ -1437,9 +1443,13 @@ fn picture_size(w: Option<f32>, h: Option<f32>, own: (f32, f32), ratio: f32, loc
 }
 
 /// Validate before mutating the workbook; header dimensions alone do not prove the pixels decode.
+// AGREED LIMIT (owner, 2026-11-28): a picture placed in a cell is at most 16 MiB, 8,192 pixels a side and 16 million pixels, decoded
+// within 64 MiB — said in insert.picture's description, refused in words — why: item 26 rule 5, "Timers, memory, and safety - agreed"
+// (classified in item 76) — necessary because every cell picture is decoded each time its cell is drawn, and a hostile file must not
+// decode into an unbounded allocation.
 fn validate_cell_picture(data: &[u8]) -> Result<&'static str> {
     if data.len() > 16 * 1024 * 1024 {
-        return Err(bad("insert.picture", "cell pictures must be at most 16 MiB"));
+        return Err(bad("insert.picture", format!("a picture placed in a cell is at most 16 MiB, and this one is {} MiB: place it over the cells (placement: overCells), or make it smaller", data.len() >> 20)));
     }
     let format = image::guess_format(data).map_err(|_| bad("insert.picture", "choose a valid PNG or JPEG picture"))?;
     let mime = match format {
@@ -1451,7 +1461,7 @@ fn validate_cell_picture(data: &[u8]) -> Result<&'static str> {
         .into_dimensions()
         .map_err(|_| bad("insert.picture", "invalid image dimensions"))?;
     if width == 0 || height == 0 || width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > 16_000_000 {
-        return Err(bad("insert.picture", "cell pictures are limited to 8192 pixels per side and 16 million pixels"));
+        return Err(bad("insert.picture", format!("a picture placed in a cell is at most 8,192 pixels a side and 16 million pixels, and this one is {width} x {height}: place it over the cells (placement: overCells), or make it smaller")));
     }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
@@ -1578,8 +1588,9 @@ fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(v) = f64_param(p, "dy") {
             a.dy = v as f32;
         }
-        // WHIQ (item 26, C33): a width of 1 to 10,000 points and a height of 0 to 10,000, refused outside them, the size a kept ratio
-        // makes included (they were clamped, and the ratio with them)
+        // AGREED LIMIT (owner, 2026-11-28): a width of 1 to 10,000 points and a height of 0 to 10,000 (a line is 0 high), refused outside
+        // them in words, the size a kept ratio makes included — why: item 26 rule 6, "Necessary limits - agreed" (C33; marked in item
+        // 76) — necessary because an object must be drawable, as for a chart (20 to 10,000).
         let dim = |k: &str, lo: f64, v: f64| -> Result<f32> {
             if v.is_finite() && (lo..=10000.0).contains(&v) {
                 Ok(v as f32)

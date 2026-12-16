@@ -114,6 +114,8 @@ pub fn squash(s: &str) -> String {
 }
 
 /// Edit distance (insertions, deletions, substitutions), capped for long inputs.
+// AGREED LIMIT (owner, 2026-11-28): the first 64 characters of each name are compared — for the `closest` suggestions only — why: item 26
+// rule 5, "Timers, memory, and safety - agreed" (classified in item 76) — arbitrary by agreement (the work of comparing thousands of names).
 pub fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().take(64).collect();
     let b: Vec<char> = b.chars().take(64).collect();
@@ -132,6 +134,12 @@ pub fn distance(a: &str, b: &str) -> usize {
     }
     prev.last().copied().unwrap_or(0)
 }
+
+/// The names a `closest` list offers.
+// AGREED LIMIT (owner, 2026-12-15): 5 names — the closest to a name that is not known, ranked (substring matches first, then edit
+// distance); the list of all is named beside it (tools/list, the tool's schema, the folder) — why: item 84 F2, "a ranked suggestion keeps
+// its default and says the rest" (classified in item 76; it was 2, 3 or 5 by the call) — arbitrary by agreement.
+pub const CLOSEST: usize = 5;
 
 /// Up to `n` of `candidates` closest to `wanted` (substring matches first, then edit distance).
 pub fn closest<'a>(wanted: &str, candidates: impl IntoIterator<Item = &'a str>, n: usize) -> Vec<String> {
@@ -218,7 +226,7 @@ pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> Result<(Map<
         let mut names: Vec<&str> = props.keys().map(String::as_str).chain(GLOBAL_ARGS.iter().copied()).collect();
         names.sort_unstable();
         names.dedup();
-        let near = closest(k, props.keys().map(String::as_str), 2);
+        let near = closest(k, props.keys().map(String::as_str), CLOSEST);
         let next = if k == "overwrite" {
             "leave it out: this tool writes no file".to_string()
         } else if near.is_empty() {

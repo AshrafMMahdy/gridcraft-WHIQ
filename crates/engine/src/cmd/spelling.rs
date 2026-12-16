@@ -33,7 +33,8 @@ fn dictionary() -> &'static HashSet<String> {
                 // automation roots (WHIQ), through `io` like every other file.
                 if let Ok(bytes) = crate::file_access::unconfined(|| crate::io::read_file(path)) {
                     let text = String::from_utf8_lossy(&bytes);
-                    for w in text.lines().take(2_000_000) {
+                    // WHIQ (item 76): every word of the list (its first 2,000,000 were read)
+                    for w in text.lines() {
                         set.insert(w.trim().to_lowercase());
                     }
                     break;
@@ -110,7 +111,7 @@ fn suggestions(w: &str) -> Vec<String> {
     let mut out: Vec<String> = edits1(&l).into_iter().filter(|c| dict.contains(c)).collect();
     out.sort();
     out.dedup();
-    out.truncate(6);
+    // WHIQ (item 76): every word one edit away (the first 6 in alphabetical order were kept: no ranking chose them)
     // Keep the original capitalisation.
     let cap = w.chars().next().is_some_and(char::is_uppercase);
     out.into_iter()
@@ -151,10 +152,9 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
                 issues.push(json!({"cell": c.a1(), "word": w, "suggestions": suggestions(w)}));
             }
         }
-        if issues.len() >= 500 {
-            break;
-        }
     }
+    // WHIQ (item 76): every misspelled word of the range (it stopped at 500 without a word); the answer's size is the platform's
+    // long-result rule
     Ok(json!({"issues": issues, "done": issues.is_empty()}))
 }
 
@@ -185,7 +185,7 @@ fn thesaurus(_: &mut Session, p: &Json) -> Result<Json> {
     let stem: String = w.chars().take(w.chars().count().saturating_sub(2).max(3)).collect();
     let mut related: Vec<&String> = dictionary().iter().filter(|d| d.starts_with(&stem) && **d != w && d.len() <= w.len() + 4).collect();
     related.sort();
-    related.truncate(20);
+    // WHIQ (item 76): every word sharing the stem (the first 20 in alphabetical order were kept)
     Ok(json!(related))
 }
 

@@ -611,4 +611,6 @@ formulas.functions {search} · edit.undo / edit.redo {steps} · selection.set {r
 (`next_step`); `busy` means retry after `retry_after_ms`; a long call answers with a `job_id` to poll with job_status (cancel \
 stops it, the workbook as it was before it); server_status always answers. A save never replaces an existing file silently: it \
 becomes OLD_<name> (overwrite: true replaces it). A long answer is paged (`continue_from`) or kept whole in a file it names. \
-`documents_touched` in an answer says which workbooks the call opened, closed, saved or changed.";
+`documents_touched` in an answer says which workbooks the call opened, closed, saved or changed. No command has a fixed \
+cell count: what one holds or writes at once is bounded by this process's memory budget (server_status gives it), and past it \
+the command is refused in words with the way to do it in parts.";

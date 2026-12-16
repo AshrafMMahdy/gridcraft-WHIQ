@@ -158,6 +158,8 @@ pub(crate) fn parse_entry(input: &str) -> std::result::Result<(gridcraft_formula
                 _ => 0,
             })
             .sum();
+        // AGREED LIMIT (owner, 2026-11-28): up to 64 missing `)` are added — why: item 26 rule 6, "Necessary limits - agreed" (classified
+        // in item 76) — Excel's own 64 levels of nesting; past it the formula is refused with the parser's words.
         if (1..=64).contains(&open) {
             let fixed = format!("{body}{}", ")".repeat(open as usize));
             if let Ok(e) = gridcraft_formula::parse(&fixed) {
@@ -172,16 +174,16 @@ pub(crate) fn parse_entry(input: &str) -> std::result::Result<(gridcraft_formula
 /// `There's a problem with this formula in Sheet1!B2 (=SUM(1,,): …`, the input shortened.
 fn formula_problem(wb: &gridcraft_model::Workbook, sheet: usize, at: CellRef, input: &str, msg: &str) -> EngineError {
     let name = wb.sheet(sheet).map(|s| gridcraft_formula::quote_sheet(&s.name)).unwrap_or_default();
-    let shown: String = input.chars().take(200).collect();
-    let more = if input.chars().count() > 200 { "…" } else { "" };
-    EngineError::Other(format!("There's a problem with this formula in {name}!{} ({shown}{more}): {msg}", at.a1()))
+    // WHIQ (item 76): the whole formula (its first 200 characters were shown); a formula is at most Excel's 8,192
+    EngineError::Other(format!("There's a problem with this formula in {name}!{} ({input}): {msg}", at.a1()))
 }
 
 /// Levenshtein distance, bounded (`None` past `max`).
 fn distance(a: &str, b: &str, max: usize) -> Option<usize> {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    if a.len().abs_diff(b.len()) > max || a.len() > 64 || b.len() > 64 {
+    // WHIQ (item 76): any length (a name over 64 characters got no suggestion); the length difference bounds the work
+    if a.len().abs_diff(b.len()) > max {
         return None;
     }
     let mut prev: Vec<usize> = (0..=b.len()).collect();
@@ -226,7 +228,6 @@ pub(crate) fn unknown_function_warnings(expr: &gridcraft_formula::Expr, wb: &gri
             && !gridcraft_calc::is_known_function(name)
             && wb.name(name, sheet).is_none()
             && !seen.iter().any(|x| x.eq_ignore_ascii_case(name))
-            && seen.len() < 8
         {
             seen.push(name.clone());
         }
@@ -406,11 +407,16 @@ fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             let sh = cx.sheet_mut(sheet)?;
             // The array takes the whole range: other cells in it lose their contents.
-            for c in range.iter().skip(1).take(1_000_000) {
-                if let Some(old) = sh.cells.get(c).filter(|x| !x.value.is_empty() || x.formula.is_some()) {
-                    let style = old.style;
-                    sh.set_cell(c, Cell { style, ..Cell::default() });
-                }
+            // WHIQ (item 76): every cell of the range that holds something, read from the cells there are (it looked at the first
+            // 1,000,000 places and left the rest's contents without a word)
+            let held: Vec<(CellRef, gridcraft_model::StyleId)> = sh
+                .cells
+                .iter_range(range)
+                .filter(|(c, x)| *c != range.start && (!x.value.is_empty() || x.formula.is_some()))
+                .map(|(c, x)| (c, x.style))
+                .collect();
+            for (c, style) in held {
+                sh.set_cell(c, Cell { style, ..Cell::default() });
             }
             sh.set_cell(range.start, cell);
             cx.touch(sheet, range.start);
@@ -553,9 +559,8 @@ fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let base = input_to_cell(&input, sheet, origin, &mut cx.wb)?;
         for r in &ranges {
-            if r.count() > 2_000_000 {
-                return Err(bad("range.fill", "range too large"));
-            }
+            // WHIQ (item 76): bounded by the memory budget, said in words (it was "range too large" past 2,000,000 cells)
+            crate::pressure::cells_fit_or(r.count(), &format!("filling {}", r.a1()), "fill the rows that hold data, or fill in parts")?;
             for at in r.iter() {
                 let mut cell = base.clone().unwrap_or_default();
                 if let Some(f) = &cell.formula
@@ -636,14 +641,13 @@ fn selection_move(s: &mut Session, p: &Json) -> Result<Json> {
         jump(sheet, from, dr.signum(), dc.signum())
     } else {
         let mut t = from.offset_clamped(dr, dc);
-        let mut guard = 0;
-        while (sheet.is_row_hidden(t.row) || sheet.is_col_hidden(t.col)) && guard < 100_000 {
+        // WHIQ (item 76): every hidden row or column is stepped over, to the sheet's edge (it stopped on a hidden one after 100,000)
+        while sheet.is_row_hidden(t.row) || sheet.is_col_hidden(t.col) {
             let n = t.offset_clamped(dr.signum(), dc.signum());
             if n == t {
                 break;
             }
             t = n;
-            guard += 1;
         }
         if !extend && let Some(m) = sheet.merge_at(from) {
             // Leaving a merged cell moves from its edge.
@@ -751,9 +755,9 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
         return select_region(s, &json!({}));
     }
     let mut hits: Vec<CellRef> = Vec::new();
-    if scope.count() > 4_000_000 {
-        return Err(bad("edit.goToSpecial", "range too large"));
-    }
+    // WHIQ (item 76): any scope (it was "range too large" past 4,000,000 cells); what is held is the cells found, bounded by the
+    // memory budget and said in words
+    let most = crate::pressure::max_cells();
     for c in scope.iter() {
         let cell = sheet.cell(c);
         let v = sheet.value(c);
@@ -771,6 +775,9 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
             _ => return Err(bad("edit.goToSpecial", format!("unknown kind `{kind}`"))),
         };
         if ok {
+            if hits.len() as u64 >= most {
+                crate::pressure::cells_fit_or(most + 1, &format!("selecting the {kind} cells of {}", scope.a1()), "look in a smaller range")?;
+            }
             hits.push(c);
         }
     }
@@ -799,9 +806,7 @@ fn coalesce(cells: &[CellRef]) -> Vec<RangeRef> {
         }
         out.push(RangeRef::cell(c));
     }
-    if out.len() > 2000 {
-        out.truncate(2000);
-    }
+    // WHIQ (item 76): every area found (the selection kept its first 2,000 and the answer counted them all)
     out
 }
 
@@ -1300,8 +1305,12 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         && !sel.is_single()
         && cell_param_on(s, p, "at", dest_sheet)?.is_none()
         && !sel.is_full_cols()
-        && !sel.is_full_rows()
-        && sel.count() <= 4_000_000;
+        && !sel.is_full_rows();
+    // WHIQ (item 76): a tiled paste over any selection the memory budget holds, refused in words past it (past 4,000,000 cells one
+    // copy was pasted instead, without a word)
+    if tile {
+        crate::pressure::cells_fit_or(sel.count(), &format!("pasting the copy over {}", sel.a1()), "paste over a smaller range, or in parts")?;
+    }
     let (tiles_r, tiles_c) = if tile { (sel.height() / h, sel.width() / w) } else { (1, 1) };
     let same_doc = s.doc()?.uid == clip.doc_uid;
     let cut_move = clip.cut && same_doc && what == What::All;
@@ -1695,9 +1704,8 @@ fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Json> {
             None => return Ok(Json::Null),
         }
     }
-    if r.count() > 5_000_000 {
-        return Err(bad("edit.fill", "range too large"));
-    }
+    // WHIQ (item 76): bounded by the memory budget, said in words (it was "range too large" past 5,000,000 cells)
+    crate::pressure::cells_fit_or(r.count(), &format!("filling {}", r.a1()), "fill the rows that hold data, or fill in parts")?;
     // With one row selected, Fill Down copies from the row above (Excel behaviour).
     if dr == 1 && r.height() == 1 {
         r.start.row = r.start.row.saturating_sub(1);
@@ -1731,9 +1739,8 @@ fn auto_fill(s: &mut Session, p: &Json) -> Result<Json> {
         "values" => crate::fill::FillMode::ValuesOnly,
         _ => crate::fill::FillMode::Series,
     };
-    if target.count() > 5_000_000 || src.count() > 5_000_000 {
-        return Err(bad("edit.autoFill", "range too large"));
-    }
+    // WHIQ (item 76): bounded by the memory budget, said in words (it was "range too large" past 5,000,000 cells)
+    crate::pressure::cells_fit_or(target.count().max(src.count()), &format!("filling {}", target.a1()), "fill a smaller range, or in parts")?;
     edit(s, |cx| {
         crate::fill::fill(cx, sheet, src, target, mode)?;
         *cx.sel = crate::Selection { active: src.start, anchor: src.start, ranges: vec![target.union(&src)] };
@@ -1992,22 +1999,69 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     let sticky = sticky.unwrap_or(held);
     let (h, w) = (src.height(), src.width());
     let dest = if dest.is_single() { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
-    if dest.count() > 2_000_000 {
+    // WHIQ (item 76.3): whole columns (or whole rows) painted with formats that do not change down them — one row picked up, or whole
+    // columns picked up — take them as the columns' own format, as Excel does, with no limit: the line's format, and the cells each
+    // line holds. Anything else is painted cell by cell, bounded by the memory budget and said in words (it was refused past 2,000,000
+    // cells, a whole column with it).
+    let lines_cols = dest.is_full_cols() && (h == 1 || src.is_full_cols());
+    let lines_rows = !lines_cols && dest.is_full_rows() && (w == 1 || src.is_full_rows());
+    if !lines_cols && !lines_rows
+        && let Err(e) = crate::pressure::cells_fit_or(dest.count(), &format!("painting the formats over {}", dest.a1()), "paint a smaller range, or pick up one row (or one column) to paint whole columns (or rows)")
+    {
         s.format_painter = prior;
-        // (said when hit; the number is item 76's to settle — it cut the paste at 2,000,000 cells without a word)
-        return Err(bad(
-            "edit.formatPainter",
-            format!(
-                "Format Painter pastes onto at most 2,000,000 cells and {} holds {}, so nothing was pasted: paste onto a smaller range",
-                dest.a1(),
-                dest.count()
-            ),
-        ));
+        return Err(e);
     }
     let active = s.doc()?.wb.active_sheet;
     let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
     let painted = edit(s, |cx| {
         let Some(src_sheet) = wb.sheet(sheet) else { return Err(bad("edit.formatPainter", "the sheet the formats were picked up from is gone")) };
+        if lines_cols || lines_rows {
+            let whole_src = if lines_cols { src.is_full_cols() } else { src.is_full_rows() };
+            let (first, last, src_first, span) = if lines_cols { (dest.start.col, dest.end.col, src.start.col, w) } else { (dest.start.row, dest.end.row, src.start.row, h) };
+            for line in first..=last {
+                let sl = src_first + (line - first) % span;
+                // a position along the line, in the source and in the destination
+                let at = |along: u32, src_side: bool| -> CellRef {
+                    let along = if src_side && !whole_src { if lines_cols { src.start.row } else { src.start.col } } else { along };
+                    let l = if src_side { sl } else { line };
+                    if lines_cols { CellRef::new(along, l) } else { CellRef::new(l, along) }
+                };
+                let intern = |cx: &mut crate::cmd::Ctx, st: gridcraft_model::StyleId| if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                let line_style = if whole_src {
+                    (if lines_cols { src_sheet.cols.get(&sl) } else { src_sheet.rows.get(&sl) }).and_then(|i| i.style)
+                } else {
+                    Some(src_sheet.style_id(at(0, true)))
+                };
+                let line_style = line_style.map(|st| intern(cx, st));
+                // the cells the destination line holds, and those the source line formats when whole lines were picked up
+                let whole = |l: u32| if lines_cols { RangeRef::new(CellRef::new(0, l), CellRef::new(gridcraft_core::MAX_ROWS - 1, l)) } else { RangeRef::new(CellRef::new(l, 0), CellRef::new(l, gridcraft_core::MAX_COLS - 1)) };
+                let pos = |c: CellRef| if lines_cols { c.row } else { c.col };
+                let mut along: std::collections::BTreeSet<u32> = cx.wb.sheet(dest_sheet).map(|sh| sh.cells.iter_range(whole(line)).map(|(c, _)| pos(c)).collect()).unwrap_or_default();
+                if whole_src {
+                    along.extend(src_sheet.cells.iter_range(whole(sl)).map(|(c, _)| pos(c)));
+                }
+                let styles: Vec<(CellRef, gridcraft_model::StyleId)> = along.into_iter().map(|a| (at(a, false), src_sheet.style_id(at(a, true)))).collect();
+                let sh = cx.sheet_mut(dest_sheet)?;
+                let map = if lines_cols { &mut sh.cols } else { &mut sh.rows };
+                match line_style {
+                    Some(st) => map.entry(line).or_default().style = Some(st),
+                    None => {
+                        if let Some(i) = map.get_mut(&line) {
+                            i.style = None;
+                        }
+                    }
+                }
+                for (c, st) in styles {
+                    let st = intern(cx, st);
+                    cx.sheet_mut(dest_sheet)?.set_style(c, st);
+                    cx.touch(dest_sheet, c);
+                }
+            }
+            if dest_sheet == active {
+                *cx.sel = crate::Selection::range(dest);
+            }
+            return Ok(());
+        }
         for c in dest.iter() {
             let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
             let st = src_sheet.style_id(sc);

@@ -14,13 +14,17 @@ use gridcraft_model::*;
 
 use crate::pivot_calc::CalcSet;
 
-/// Largest source block read (cells).
-pub const MAX_SOURCE_CELLS: u64 = 10_000_000;
-/// Largest report written (cells).
-pub const MAX_OUTPUT_CELLS: u64 = 2_000_000;
+// WHIQ (item 76): the source read, the report written and its groups are bounded by the memory budget
+// (crate::pressure::cells_fit), said in words — not by 10,000,000 source cells, 2,000,000 report cells and 5,000,000 groups
+// refused as "too large".
 /// Most fields in the Rows plus Columns areas.
+// AGREED LIMIT (owner, 2026-11-28): 32 row and column fields — more is refused, naming the most — why: item 26 rule 6, "Necessary
+// limits - agreed" (classified in item 76) — necessary because the report is built by recursion, one level a field, and a deeper one would overflow the
+// stack (Excel's own is "limited by available memory").
 pub const MAX_AXIS_FIELDS: usize = 32;
 /// Most fields in the Values area.
+// AGREED LIMIT (owner, 2026-11-28): 256 value fields — more is refused, naming the most — why: item 26 rule 6, "Necessary limits -
+// agreed" (classified in item 76) — Excel's own ("Value fields in a PivotTable report: 256").
 pub const MAX_VALUE_FIELDS: usize = 256;
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -75,13 +79,15 @@ pub fn range_text(sheet_name: &str, r: RangeRef) -> String {
 
 /// Resolves source text (range, table name or defined name) to (sheet, range including header).
 pub fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<(usize, RangeRef), String> {
-    resolve_inner(wb, text, default_sheet, 0)
+    resolve_inner(wb, text, default_sheet, &mut Vec::new())
 }
 
-fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Result<(usize, RangeRef), String> {
+/// WHIQ (item 76): a name may refer to a name to any depth, as in Excel; a name met again on the way (a loop) is not a valid
+/// reference (it stopped at a fourth name without saying why).
+fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, seen: &mut Vec<String>) -> Result<(usize, RangeRef), String> {
     const INVALID: &str = "The reference isn't valid.";
     let t = text.trim().trim_start_matches('=').trim();
-    if t.is_empty() || depth > 4 {
+    if t.is_empty() {
         return Err(INVALID.into());
     }
     if let Some((si, ti)) = wb.table(t)
@@ -111,8 +117,12 @@ fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) ->
     if sheet.is_none()
         && let Some(n) = wb.name(t, default_sheet)
     {
+        if seen.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+            return Err(format!("{INVALID} The name {t} refers back to itself through {}.", seen.join(" → ")));
+        }
+        seen.push(t.to_string());
         let f = n.formula.clone();
-        return resolve_inner(wb, &f, default_sheet, depth + 1);
+        return resolve_inner(wb, &f, default_sheet, seen);
     }
     Err(INVALID.into())
 }
@@ -124,9 +134,7 @@ const FIELD_NAME_ERR: &str =
 pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
     let (si, r) = resolve_source(wb, text, default_sheet)?;
     let sh = wb.sheet(si).ok_or("The reference isn't valid.")?;
-    if r.count() > MAX_SOURCE_CELLS {
-        return Err("The source range is too large for a PivotTable.".into());
-    }
+    crate::pressure::cells_fit(r.count(), &format!("reading the PivotTable's source {}", r.a1()), "use a source that holds only the data's rows and columns, or a table")?;
     let mut headers: Vec<String> = Vec::new();
     // Names taken so far (lower-case), and the next suffix to try for each repeated header, so
     // that thousands of equal headers don't take cubic time.
@@ -284,9 +292,6 @@ pub fn distinct_labels(wb: &Workbook, src: &Source, col: usize, group: PivotDate
     for (i, r) in src.rows.iter().enumerate() {
         if let Some(v) = r.get(col) {
             fi.intern(wb, v, group, fmt, i);
-        }
-        if fi.items.len() > 100_000 {
-            break;
         }
     }
     let mut items = fi.items;
@@ -533,9 +538,10 @@ struct Grid {
 
 impl Grid {
     fn push_row(&mut self, kind: RowKind) -> Result<usize, String> {
-        if (self.rows.len() as u64 + 1) * self.width.max(1) as u64 > MAX_OUTPUT_CELLS || self.rows.len() as u64 >= MAX_ROWS as u64 {
-            return Err("The PivotTable report is too large.".into());
+        if self.rows.len() as u64 >= MAX_ROWS as u64 {
+            return Err(format!("The PivotTable report is too large: it would be longer than a sheet's {MAX_ROWS} rows (Excel's). Move a row field to the columns or to the filters."));
         }
+        crate::pressure::cells_fit((self.rows.len() as u64 + 1) * self.width.max(1) as u64, "the PivotTable report", "move a field to the filters, or filter its items")?;
         self.rows.push(vec![OutCell::empty(); self.width]);
         self.kinds.push(kind);
         Ok(self.rows.len() - 1)
@@ -962,8 +968,9 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
         if !cols.is_empty() && data_cols_exceed_sheet(col_leaves.len(), pt.grand_totals_rows, k) {
             return Err("The PivotTable report will not fit on the sheet.".into());
         }
-        if aggs.len() > 5_000_000 {
-            return Err("The PivotTable report is too large.".into());
+        // WHIQ (item 76): the groups are held while the report is built (it refused past 5,000,000)
+        if aggs.len() as u64 > crate::pressure::max_cells() {
+            crate::pressure::cells_fit(aggs.len() as u64, "the PivotTable's groups", "move a field to the filters, or filter its items")?;
         }
     }
 

@@ -26,6 +26,9 @@ struct PartInfo {
 /// that says so, never a silent pass).
 fn parts<R: Read + std::io::Seek>(r: R) -> Result<BTreeMap<String, PartInfo>, String> {
     let mut z = zip::ZipArchive::new(r).map_err(|e| format!("not a package: {e}"))?;
+    // AGREED LIMIT (owner, 2026-11-28): one XML part is inflated within a quarter of the memory budget, at least 96 MB — a larger one is
+    // an error that says so — why: item 26 rule 5, "Timers, memory, and safety - agreed" (classified in item 76) — necessary because the
+    // part is held whole while it is compared.
     let per_part = (gridcraft_engine::core::memory::budget() / 4).max(96 << 20);
     let mut out = BTreeMap::new();
     for i in 0..z.len() {

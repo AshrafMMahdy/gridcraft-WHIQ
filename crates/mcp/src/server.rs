@@ -187,7 +187,7 @@ impl Server {
         // (item 29.8) the names a client calls; each runs its internal tool
         let names = crate::agent::callable_names();
         let Some(name) = contract::normalize_tool_name(asked, &names) else {
-            let near = contract::closest(asked, names.iter().map(String::as_str), 3);
+            let near = contract::closest(asked, names.iter().map(String::as_str), contract::CLOSEST);
             let e = ToolError::new("not_found", format!("unknown tool `{asked}`"), "call tools/list; the closest tools are in `closest`")
                 .with("closest", json!(near));
             // A tool result the agent sees (as in every craft app), not a protocol error.

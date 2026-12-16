@@ -548,7 +548,7 @@ impl Shared {
                             format!("there is no job `{t}` (a finished job is forgotten once 200 newer ones have run)"),
                             "use a job_id a call returned; job_status with no job_id lists the jobs",
                         )
-                        .with("closest", json!(contract::closest(&t, ids.iter().map(String::as_str), 5))),
+                        .with("closest", json!(contract::closest(&t, ids.iter().map(String::as_str), contract::CLOSEST))),
                     )
                 }
             },
@@ -579,7 +579,7 @@ impl Shared {
                     format!("there is no job `{text}` (a finished job is forgotten once 200 newer ones have run)"),
                     "use a job_id a call returned; job_status with no job_id lists the jobs",
                 )
-                .with("closest", json!(contract::closest(&text, ids.iter().map(String::as_str), 5))),
+                .with("closest", json!(contract::closest(&text, ids.iter().map(String::as_str), contract::CLOSEST))),
             );
         };
         let mut v = self.job_summary(n, j);
@@ -906,7 +906,7 @@ pub fn serve(
                     Some(name) => submit(&shared, &work_tx, msg, id, &name, &args),
                     // An unknown tool: an answer the agent sees, with the closest names.
                     None => {
-                        let near = contract::closest(&asked, names.iter().map(String::as_str), 3);
+                        let near = contract::closest(&asked, names.iter().map(String::as_str), contract::CLOSEST);
                         let e =
                             ToolError::new(code::NOT_FOUND, format!("unknown tool `{asked}`"), "call tools/list; the closest tools are in `closest`")
                                 .with("closest", json!(near));

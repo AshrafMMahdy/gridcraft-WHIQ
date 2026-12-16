@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Render as Picture",
             ["File", "Export"],
             None,
-            "{range?: \"A1:F20\" (default: the print range), sheet?, scale?: 0.1..8 (2), gridlines?: bool (true), headings?: bool, maxPixels?: n (shrink to fit), path?} → {width, height, bytes, range, path} or {…, base64} — a PNG of the cells, charts and pictures (shaped Arabic, right-to-left sheets mirrored)",
+            "{range?: \"A1:F20\" (default: the print range), sheet?, scale?: a positive number (2) — the picture is at most 16,384 pixels a side and 100 megapixels, gridlines?: bool (true), headings?: bool, maxPixels?: n (shrink to fit), path?} → {width, height, bytes, range, path} or {…, base64} — a PNG of the cells, charts and pictures (shaped Arabic, right-to-left sheets mirrored)",
             has_doc,
             render_png_cmd
         ),
@@ -252,6 +252,8 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     if st.orientation == Orientation::Landscape {
         std::mem::swap(&mut pw, &mut ph);
     }
+    // a margin set here is 0 to 20 inches (refused past it); one read from a file is drawn within them, and every margin leaves at
+    // least an inch to print on (below)
     let inch = |i: usize| st.margins.get(i).copied().filter(|v| v.is_finite()).unwrap_or(0.5).clamp(0.0, 20.0) * 72.0;
     let mut margins = [inch(0), inch(1), inch(2), inch(3), inch(4), inch(5)];
     // Keep at least an inch of printable space.
@@ -313,16 +315,15 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     match fit {
         Some((fw, fh)) => {
             let total_w: f32 = (area.start.col..=area.end.col).map(|c| sh.col_width(c)).sum::<f32>() + heading_w;
-            let total_h: f32 = if area.height() > 200_000 {
-                f32::INFINITY
-            } else {
-                (area.start.row..=area.end.row).map(|r| sh.row_height(r)).sum::<f32>() + heading_h
-            };
+            // WHIQ (item 76): every row's height (past 200,000 rows the height was taken as endless, and the sheet printed at 10 %)
+            let total_h: f32 = (area.start.row..=area.end.row).map(|r| sh.row_height(r)).sum::<f32>() + heading_h;
             let (aw, ah) = lay.avail();
             let sw = if fw > 0 { aw * fw as f32 / (total_w * PX_TO_PT).max(1.0) } else { f32::INFINITY };
             let sh_ = if fh > 0 { ah * fh as f32 / (total_h * PX_TO_PT).max(1.0) } else { f32::INFINITY };
             lay.scale = sw.min(sh_).min(1.0).clamp(0.1, 1.0);
-            for _ in 0..40 {
+            // WHIQ (item 76): shrinks until it fits or reaches Excel's 10 % (40 passes stopped near 30 % and printed on more pages than
+            // asked, without a word)
+            loop {
                 paginate(&mut lay, false);
                 let ok_w = fw == 0 || lay.col_bands.len() <= fw as usize;
                 let ok_h = fh == 0 || lay.row_bands.len() <= fh as usize;
@@ -439,10 +440,12 @@ pub const HF_FIELDS: [(char, &str); 8] = [
 
 /// Splits a header/footer string into its raw left, centre and right sections (codes kept).
 /// Text before the first `&L`/`&C`/`&R` belongs to the centre, as when printing.
+// WHIQ (item 76): a header or footer is read whole (its first 10,000 characters were, the rest dropped without a word; Excel's
+// own is 255 characters at entry)
 pub fn split_header_footer(spec: &str) -> [String; 3] {
     let mut out: [String; 3] = Default::default();
     let mut cur = 1usize;
-    let chars: Vec<char> = spec.chars().take(10_000).collect();
+    let chars: Vec<char> = spec.chars().collect();
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
         let next = chars.get(i + 1).copied();
@@ -512,7 +515,7 @@ pub fn codes_to_fields(raw: &str) -> String {
 /// The inverse of [`codes_to_fields`]: field names become codes again; a dangling `&` at the end
 /// becomes a literal ampersand so it can't swallow the next section's code.
 pub fn fields_to_codes(text: &str) -> String {
-    let chars: Vec<char> = text.chars().take(10_000).collect();
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
@@ -556,7 +559,7 @@ pub struct HfSection {
 pub fn expand_header_footer(spec: &str, cx: &HfContext) -> [HfSection; 3] {
     let mut out: [HfSection; 3] = Default::default();
     let mut cur = 1usize;
-    let chars: Vec<char> = spec.chars().take(10_000).collect();
+    let chars: Vec<char> = spec.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -1076,9 +1079,10 @@ fn wrap_lines_by(text: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> Vec<S
                 out.push(cut);
                 line = rest;
             }
-            // AGREED LIMIT (owner, 2026-11-28): 2,000 wrapped lines of a cell's text are laid out (500 of a shape's) — why: item 26 rule 6, "Necessary
-            // limits - agreed" — necessary and never visible: a row is at most 409 points high, about 30 lines.
-            if out.len() > 2000 {
+            // AGREED LIMIT (owner, 2026-11-28): 2,000 wrapped lines of a cell's or a shape's text are laid out — why: item 26 rule 6,
+            // "Necessary limits - agreed" — necessary and never visible: a row is at most 409 points high, about 30 lines, and a shape at
+            // most 10,000 points, about 750. (item 76: it laid out 2,001, and a shape drew only its first 500.)
+            if out.len() >= 2000 {
                 return out;
             }
         }
@@ -1303,25 +1307,61 @@ fn draw_block(pg: &mut dyn Canvas, b: &Block, gridlines: bool, cf: &mut Option<c
     pg.restore();
 }
 
+thread_local! {
+    /// WHIQ (item 76): the pictures a render could not draw, said in its answer (`not_drawn`); they were left out without a word.
+    static NOT_DRAWN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+fn not_drawn(what: String) {
+    NOT_DRAWN.with(|n| {
+        let mut n = n.borrow_mut();
+        if !n.contains(&what) {
+            n.push(what);
+        }
+    });
+}
+/// The pictures the last render could not draw (and forgets them).
+pub(crate) fn take_not_drawn() -> Vec<String> {
+    NOT_DRAWN.with(|n| std::mem::take(&mut *n.borrow_mut()))
+}
+
 /// Cell pictures fit the current cell (or merged-cell) rectangle without changing aspect ratio.
+// AGREED LIMIT (owner, 2026-11-28): a picture in a cell is drawn within 16 MiB, 8,192 pixels a side, 16 million pixels and 64 MiB
+// decoded, at about 150 dpi and at most 4,000 pixels a side — one past them is not drawn and the render's answer says so (`not_drawn`)
+// — why: item 26 rule 5, "Timers, memory, and safety - agreed" (classified in item 76) — the same bounds insert.picture takes a cell
+// picture within; necessary because a hostile file must not decode into an unbounded allocation.
 fn draw_cell_picture(pg: &mut dyn Canvas, data: &[u8], rect: (f32, f32, f32, f32), k: f32) {
     let (x, y, w, h) = rect;
     let pad = 2.0 * k;
     let (w, h) = ((w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0));
-    if w <= 0.0 || h <= 0.0 || data.len() > 16 * 1024 * 1024 {
+    if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let Some((iw, ih)) = crate::io::image_size(data) else { return };
+    const LIMITS: &str = "16 MiB, 8,192 pixels a side and 16 million pixels, the bounds a picture in a cell is drawn within";
+    if data.len() > 16 * 1024 * 1024 {
+        not_drawn(format!("a picture in a cell of {} MiB: past {LIMITS}", data.len() >> 20));
+        return;
+    }
+    let Some((iw, ih)) = crate::io::image_size(data) else {
+        not_drawn("a picture in a cell whose size could not be read".into());
+        return;
+    };
     if iw == 0 || ih == 0 || iw > 8192 || ih > 8192 || u64::from(iw) * u64::from(ih) > 16_000_000 {
+        not_drawn(format!("a picture in a cell of {iw} x {ih} pixels: past {LIMITS}"));
         return;
     }
-    let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format() else { return };
+    let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format() else {
+        not_drawn("a picture in a cell in a format that could not be read".into());
+        return;
+    };
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let Ok(image) = reader.decode() else { return };
+    let Ok(image) = reader.decode() else {
+        not_drawn(format!("a picture in a cell of {iw} x {ih} pixels that could not be decoded within 64 MiB"));
+        return;
+    };
     let image =
         image.thumbnail(((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32).to_rgba8();
     let fit = (w / iw as f32).min(h / ih as f32);
@@ -1338,7 +1378,8 @@ fn empty_for_overflow(sh: &Sheet, c: CellRef, merges: &[RangeRef]) -> bool {
 fn center_across_width(styles: &StyleTable, sh: &Sheet, c: CellRef, merges: &[RangeRef]) -> f32 {
     let mut ext = 0.0;
     let mut col = c.col + 1;
-    while col < MAX_COLS && ext < 20_000.0 {
+    // WHIQ (item 76): to the sheet's last column (it stopped after 20,000 points)
+    while col < MAX_COLS {
         let nc = CellRef::new(c.row, col);
         if !empty_for_overflow(sh, nc, merges) || styles.get(sh.style_id(nc)).align.h != HAlign::CenterAcross {
             break;
@@ -1473,9 +1514,6 @@ fn draw_text(
                 ext += cw;
                 need -= cw;
                 col += dir;
-                if ext > 20_000.0 {
-                    break;
-                }
             }
             ext
         };
@@ -1513,7 +1551,8 @@ fn draw_text(
     }
     if rot == 255 {
         // Vertical stacked text.
-        let chars: Vec<char> = lines.concat().chars().take(500).collect();
+        // WHIQ (item 76): every character (the first 500 were drawn); the cell clips what does not fit
+        let chars: Vec<char> = lines.concat().chars().collect();
         let mut yy = y + pad + size * 0.8;
         for ch in chars {
             let s = ch.to_string();
@@ -1559,12 +1598,22 @@ pub(crate) fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
 }
 
 /// Decodes an embedded picture to RGBA, downscaled to at most `max_w`×`max_h` pixels.
+// AGREED LIMIT (owner, 2026-11-28): a floating picture is drawn when it has at most 60 million pixels, at about 150 dpi and at most
+// 4,000 pixels a side — one past it is not drawn and the render's answer says so (`not_drawn`) — why: item 26 rule 5, "Timers, memory,
+// and safety - agreed" (classified in item 76) — necessary because it is decoded whole, four bytes a pixel, before it is shrunk.
 fn decode_image(data: &[u8], max_w: u32, max_h: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let (w, h) = crate::io::image_size(data)?;
+    let Some((w, h)) = crate::io::image_size(data) else {
+        not_drawn("a picture whose size could not be read".into());
+        return None;
+    };
     if w == 0 || h == 0 || w as u64 * h as u64 > 60_000_000 {
+        not_drawn(format!("a picture of {w} x {h} pixels: past the 60 million pixels a picture is drawn within"));
         return None;
     }
-    let img = image::load_from_memory(data).ok()?;
+    let Ok(img) = image::load_from_memory(data) else {
+        not_drawn(format!("a picture of {w} x {h} pixels that could not be decoded"));
+        return None;
+    };
     let img = if img.width() > max_w.max(1) || img.height() > max_h.max(1) { img.thumbnail(max_w.max(1), max_h.max(1)) } else { img };
     let rgba = img.to_rgba8();
     let (pw, ph) = (rgba.width(), rgba.height());
@@ -1602,7 +1651,8 @@ fn draw_objects(pg: &mut dyn Canvas, wb: &Workbook, si: usize, sh: &Sheet, b: &B
             continue;
         }
         let vals: Vec<Option<f64>> = match gridcraft_calc::evaluate(wb, si, sp.cell, &sp.source) {
-            Value::Array(a) => a.iter().take(10_000).map(Value::as_f64).collect(),
+            // WHIQ (item 76): every point (the first 10,000 were drawn)
+            Value::Array(a) => a.iter().map(Value::as_f64).collect(),
             v => vec![v.as_f64()],
         };
         let color = rgb_of(sp.color, wb).unwrap_or([0x15, 0x60, 0x82]);
@@ -1666,13 +1716,14 @@ fn draw_objects(pg: &mut dyn Canvas, wb: &Workbook, si: usize, sh: &Sheet, b: &B
             let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
             let anchor = fm.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });
             let lines = wrap_lines_by(&shp.text, (w - 4.0 * b.k).max(size), &|t| pg.measure(font, size, t));
-            let block_h = lines.len().min(500) as f32 * size * 1.2;
+            // WHIQ (item 76): every line (the first 500 were drawn); the shape clips what does not fit
+            let block_h = lines.len() as f32 * size * 1.2;
             let mut yy = match anchor {
                 ShapeTextAnchor::Top => y + 2.0 * b.k,
                 ShapeTextAnchor::Middle => y + (h - block_h) / 2.0,
                 ShapeTextAnchor::Bottom => y + h - 2.0 * b.k - block_h,
             } + size * 0.8;
-            for l in lines.iter().take(500) {
+            for l in lines.iter() {
                 let lw = pg.measure(font, size, l);
                 let lx = match align {
                     ShapeTextAlign::Left => x + 2.0 * b.k,
@@ -1747,7 +1798,8 @@ fn draw_header_footer(pg: &mut dyn Canvas, lay: &SheetLayout, which: gridcraft_m
             }
             let size = sec.size.unwrap_or(10.0).clamp(1.0, 72.0);
             let font = Font::styled(gridcraft_pdf::Family::Sans, sec.bold, sec.italic);
-            let lines: Vec<&str> = sec.text.split('\n').take(20).collect();
+            // WHIQ (item 76): every line of the section (the first 20 were drawn)
+            let lines: Vec<&str> = sec.text.split('\n').collect();
             let n = lines.len() as f32;
             for (j, line) in lines.iter().enumerate() {
                 let lw = pg.measure(font, size, line);
@@ -2072,9 +2124,11 @@ fn render_png_cmd(s: &mut Session, p: &Json) -> Result<Json> {
         (r, _) => r,
     };
     let mut o = PngOptions::default();
+    // WHIQ (item 76): any positive scale (it had to be 0.1 to 8); the picture's own bound is its pixels (16,384 a side, 100
+    // megapixels), refused naming its size
     if let Some(v) = f64_param(p, "scale") {
-        if !(v.is_finite() && (0.1..=8.0).contains(&v)) {
-            return Err(bad(CMD, "`scale` must be between 0.1 and 8"));
+        if !(v.is_finite() && v > 0.0) {
+            return Err(bad(CMD, format!("`scale` is a positive number (got {v})")));
         }
         o.scale = v as f32;
     }
@@ -2092,11 +2146,14 @@ fn render_png_cmd(s: &mut Session, p: &Json) -> Result<Json> {
         let (w, h) = png_size(sh, r, &o);
         let long = w.max(h);
         if long > fit {
-            o.scale = ((f64::from(o.scale) * fit / long) as f32).max(0.05);
+            // WHIQ (item 76): the scale that fits, however small (it stopped at 0.05, and the picture came out larger than asked)
+            o.scale = (f64::from(o.scale) * fit / long) as f32;
         }
     }
+    take_not_drawn();
     let (png, w, h, drawn) = render_png(&d.wb, si, range, &o)?;
     let mut out = json!({"width": w, "height": h, "bytes": png.len(), "range": drawn.a1(), "sheet": sh.name, "scale": o.scale});
+    said_not_drawn(&mut out);
     match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
             crate::io::write_file(path, &png)?;
@@ -2105,6 +2162,14 @@ fn render_png_cmd(s: &mut Session, p: &Json) -> Result<Json> {
         None => out["base64"] = json!(crate::io::base64_encode(&png)),
     }
     Ok(out)
+}
+
+/// WHIQ (item 76): the pictures the render could not draw, in its answer.
+fn said_not_drawn(out: &mut Json) {
+    let n = take_not_drawn();
+    if !n.is_empty() {
+        out["not_drawn"] = json!(n);
+    }
 }
 
 /// The answer of a PDF that stopped at [`MAX_PAGES`] says so (item 26, B36).
@@ -2118,6 +2183,7 @@ fn said_cut(out: &mut Json, cut: bool) {
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
+    take_not_drawn();
     let (bytes, pages, cut) = build_pdf(s, p, "file.exportPdf")?;
     let mut out = match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
@@ -2127,13 +2193,16 @@ pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
         None => json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)}),
     };
     said_cut(&mut out, cut);
+    said_not_drawn(&mut out);
     Ok(out)
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
+    take_not_drawn();
     let (bytes, pages, cut) = build_pdf(s, p, "file.print")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
     said_cut(&mut out, cut);
+    said_not_drawn(&mut out);
     if let Some(path) = str_param(p, "path").filter(|x| !x.is_empty()) {
         crate::io::write_file(path, &bytes)?;
         out["path"] = json!(path);

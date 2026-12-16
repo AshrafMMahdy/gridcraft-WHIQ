@@ -406,10 +406,10 @@ impl Session {
             r => r,
         };
         if spec.journal && result.is_ok() {
+            // WHIQ (item 76): every command is kept while this process is within its memory budget; memory pressure lets the
+            // oldest go past it, never a step of a recording in progress ([`Session::relieve_memory`]). It dropped its oldest
+            // 5,000 at 10,000 without a word, and a recording across the drop saved the wrong steps.
             self.journal.push((id.to_string(), cmd::journal_params(&params)));
-            if self.journal.len() > 10_000 {
-                self.journal.drain(..5_000);
-            }
         }
         if spec.undoable
             && result.is_ok()

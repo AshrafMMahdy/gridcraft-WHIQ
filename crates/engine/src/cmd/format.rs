@@ -254,12 +254,10 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
                 continue;
             }
-            if r.count() > 4_000_000 {
-                return Err(bad("format", "selection too large to format cell by cell"));
-            }
-            if r.height() <= 100_000 {
-                cx.fit_rows.extend((r.start.row..=r.end.row).map(|row| (sheet, row)));
-            }
+            // WHIQ (item 76): bounded by the memory budget, said in words (it was refused past 4,000,000 cells, and rows past 100,000
+            // were not re-fitted, without a word)
+            crate::pressure::cells_fit_or(r.count(), &format!("formatting {} cell by cell", r.a1()), "format whole columns or rows (their own format), or format in parts")?;
+            cx.fit_rows.extend((r.start.row..=r.end.row).map(|row| (sheet, row)));
             for c in r.iter() {
                 let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
                 let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
@@ -397,9 +395,8 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
     }
     edit(s, |cx| {
         for r in &ranges {
-            if r.count() > 2_000_000 {
-                return Err(bad("home.borders", "selection too large"));
-            }
+            // WHIQ (item 76): bounded by the memory budget, said in words (it was "selection too large" past 2,000,000 cells)
+            crate::pressure::cells_fit_or(r.count(), &format!("borders on {}", r.a1()), "put borders on a smaller range, or in parts")?;
             for c in r.iter() {
                 let (top, bottom, left, right) = (c.row == r.start.row, c.row == r.end.row, c.col == r.start.col, c.col == r.end.col);
                 let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
@@ -634,7 +631,9 @@ fn merge(s: &mut Session, p: &Json, how: &str) -> Result<Json> {
                         sh.merges.push(*r);
                     }
                     // Only the upper-left value survives (Excel warns about this).
-                    if r.count() <= 1_000_000 {
+                    // WHIQ (item 76): the cells there are, whatever the merge's size (a merge over 1,000,000 cells kept the others' values
+                    // without a word)
+                    {
                         let others: Vec<CellRef> = sh.cells.iter_range(*r).map(|(c, _)| c).filter(|c| *c != r.start).collect();
                         for c in others {
                             if let Some(mut cell) = sh.cells.get(c).cloned() {

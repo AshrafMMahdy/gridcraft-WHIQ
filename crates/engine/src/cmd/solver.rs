@@ -48,6 +48,8 @@ const MAX_EVALS: u64 = 200_000;
 const LP_WORK: u64 = 2_000_000_000;
 const MAX_NODES_LP: usize = 10_000;
 const MAX_NODES_NLP: usize = 200;
+/// The GRG method's rounds (see its mark in `grg`).
+const GRG_ROUNDS: usize = 40;
 /// Evolutionary population sizes.
 // AGREED LIMIT (owner, 2026-11-28): a population of 10 to 1,000 — outside it refused — why: item 26 rule 6, "Necessary limits - agreed" — arbitrary by agreement (fewer cannot evolve, more is a solve's time).
 const MIN_POPULATION: usize = 10;
@@ -176,6 +178,9 @@ struct EvoOptions {
 
 impl Default for EvoOptions {
     fn default() -> EvoOptions {
+        // AGREED LIMIT (owner, 2026-11-28): the Evolutionary defaults — a population of 100, mutation 0.075, seed 0, convergence 0.0001,
+        // 50 generations without improvement — said in solver.solve's description — why: item 26 rule 4, "Defaults - agreed" (classified
+        // in item 76) — Excel's own population and mutation; the generations stand for Excel's 30 seconds without improvement.
         EvoOptions { population: 100, mutation: 0.075, seed: 0, convergence: 1e-4, stall: 50, require_bounds: true }
     }
 }
@@ -196,7 +201,8 @@ fn evo_options(p: &Json) -> Result<EvoOptions> {
         mutation: num("mutationRate", 0.0, 1.0)?.unwrap_or(d.mutation),
         seed: num("randomSeed", 0.0, f64::from(u32::MAX))?.map_or(d.seed, |v| v as u64),
         convergence: num("convergence", 0.0, 1.0)?.unwrap_or(d.convergence),
-        stall: num("generationsWithoutImprovement", 1.0, 100_000.0)?.map_or(d.stall, |v| v as u64),
+        // WHIQ (item 76): any count from 1 (at most 100,000 was refused, a number of no one's: the evaluations bound the solve)
+        stall: num("generationsWithoutImprovement", 1.0, f64::from(u32::MAX))?.map_or(d.stall, |v| v as u64),
         require_bounds: bool_param(p, "requireBounds").unwrap_or(d.require_bounds),
     })
 }
@@ -1193,7 +1199,11 @@ fn nlp(ev: &mut Evaluator, x0: &[f64], lo: &[f64], hi: &[f64], goal: Goal) -> Ou
     let mut converged = false;
     let mut out_of_budget = false;
     let mut carried: Option<f64> = None;
-    for _outer in 0..40 {
+    // AGREED LIMIT (owner, 2026-11-28): 40 rounds (each tightens the constraints' penalty), 500 steps a round and 40 halvings of a step
+    // — rounds that end with the constraints still not met answer as Excel's GRG does, "could not find a solution that satisfies all
+    // constraints" (never that there is none) — why: item 26 rule 5, "Timers, memory, and safety - agreed" (classified in item 76) —
+    // the GRG method's own bounds, as Excel's Solver has its Iterations; the evaluations (`maxEvaluations`) bound the whole solve.
+    for _outer in 0..GRG_ROUNDS {
         // Inner: projected gradient on the augmented Lagrangian.
         let lval = |phi: f64, cons: &[f64], lam: &[f64], mu: f64| aug(phi, cons, &senses, lam, mu);
         let grad = |ev: &mut Evaluator, x: &[f64], lam: &[f64], mu: f64| -> Option<Vec<f64>> {
@@ -1527,7 +1537,8 @@ fn evolutionary(ev: &mut Evaluator, x0: &[f64], lo: &[f64], hi: &[f64], integer:
     if let Some(mut b) = best.clone() {
         let mut step: Vec<f64> = span.iter().map(|w| 0.01 * w).collect();
         let n = b.x.len();
-        'polish: for _ in 0..10_000 {
+        // WHIQ (item 76): until the step is spent or the evaluations are (`score` answers nothing then); it stopped at 10,000 passes
+        'polish: loop {
             if step.iter().zip(&span).zip(integer).all(|((s, w), int)| *int || *s <= 1e-9 * w.max(1.0)) {
                 break;
             }
@@ -1896,7 +1907,8 @@ fn write_reports(s: &mut Session, kinds: &[ReportKind], inp: &ReportInput) -> Re
             ReportKind::Answer => answer_report(d, sh, inp),
             ReportKind::Limits => limits_report(d, sh, inp)?,
         };
-        let name = (1..=10_000u32)
+        // WHIQ (item 76): the first free number, however many reports there are (it gave up at 10,000)
+        let name = (1..)
             .map(|i| format!("{} Report {i}", k.title()))
             .find(|n| d.wb.sheet_index(n).is_none() && !built.iter().any(|(b, _): &(String, Lines)| b == n))
             .ok_or_else(|| EngineError::Other("Too many report sheets.".into()))?;
@@ -1982,12 +1994,16 @@ fn report(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let solution = point("values")?;
     let original = if any_param(p, "original").is_some() { point("original")? } else { solution.clone() };
-    let budget = params
-        .get("maxEvaluations")
-        .and_then(Json::as_f64)
-        .filter(|v| v.is_finite() && *v >= 1.0)
-        .map_or(DEFAULT_EVALS, |v| (v as u64).min(MAX_EVALS));
-    let message = str_param(p, "message").unwrap_or("").chars().take(500).collect();
+    // WHIQ (item 76): the agreed most of `maxEvaluations`, refused in words here too (more was cut to 200,000 without a word)
+    let budget = match params.get("maxEvaluations").filter(|v| !v.is_null()) {
+        None => DEFAULT_EVALS,
+        Some(v) => match v.as_f64().filter(|v| v.is_finite() && (1.0..=MAX_EVALS as f64).contains(v)) {
+            Some(v) => v as u64,
+            None => return Err(bad(REPORT_CMD, format!("`maxEvaluations` is a number from 1 to {MAX_EVALS} (got {v})"))),
+        },
+    };
+    // WHIQ (item 76): the message whole (its first 500 characters were kept)
+    let message = str_param(p, "message").unwrap_or("").to_string();
     let inp = ReportInput { model: &model, prob: &prob, original, solution, message, budget };
     let sheets = write_reports(s, &kinds, &inp)?;
     Ok(json!({"sheets": sheets}))

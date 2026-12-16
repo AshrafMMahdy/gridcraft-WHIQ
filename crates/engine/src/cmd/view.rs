@@ -209,17 +209,25 @@ fn margins(s: &mut Session, p: &Json) -> Result<Json> {
         Some("normal") => Some([0.7, 0.7, 0.75, 0.75, 0.3, 0.3]),
         _ => None,
     };
+    // WHIQ (item 76): the agreed 0 to 20 inches of pageSetup (print.rs), refused in words here too (it was clamped without a word)
+    let mut given: [Option<f32>; 6] = [None; 6];
+    for (i, k) in ["left", "right", "top", "bottom", "header", "footer"].iter().enumerate() {
+        if let Some(v) = f64_param(p, k) {
+            if !v.is_finite() || !(0.0..=20.0).contains(&v) {
+                return Err(bad("pageLayout.margins", format!("margin `{k}` must be a number of inches from 0 to 20 (got {v})")));
+            }
+            given[i] = Some(v as f32);
+        }
+    }
     edit(s, |cx| {
         let si = cx.sheet_index();
         let m = &mut cx.sheet_mut(si)?.print.margins;
         if let Some(pr) = preset {
             *m = pr;
         }
-        for (i, k) in ["left", "right", "top", "bottom", "header", "footer"].iter().enumerate() {
-            if let Some(v) = f64_param(p, k)
-                && let Some(slot) = m.get_mut(i)
-            {
-                *slot = v.clamp(0.0, 20.0) as f32;
+        for (i, v) in given.iter().enumerate() {
+            if let (Some(v), Some(slot)) = (v, m.get_mut(i)) {
+                *slot = *v;
             }
         }
         Ok(Json::Null)

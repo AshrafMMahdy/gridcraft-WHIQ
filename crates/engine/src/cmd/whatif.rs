@@ -362,8 +362,10 @@ fn goal_seek(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Hidden workbook-scope name holding the scenarios as a quoted JSON string.
 pub(crate) const SCENARIO_NAME: &str = "_sc_scenarios";
+// AGREED LIMIT (owner, 2026-11-28): 32 changing cells a scenario — more is refused, naming the most — why: item 26 rule 6,
+// "Necessary limits - agreed" (classified in item 76) — Excel's own ("Changing cells in a scenario: 32"). (item 76: any number of
+// scenarios, as in Excel, limited by memory: 1,000 was refused as "too many scenarios".)
 const MAX_SCENARIO_CELLS: usize = 32;
-const MAX_SCENARIOS: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Scenario {
@@ -474,9 +476,6 @@ fn scenario_add(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Some(_) => return Err(EngineError::Other(format!("A scenario named '{name}' already exists on this sheet."))),
         None => {
-            if list.len() >= MAX_SCENARIOS {
-                return Err(bad(CMD, "too many scenarios"));
-            }
             list.push(sc.clone());
         }
     }
@@ -546,7 +545,9 @@ fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let results: Vec<CellRef> = match str_param(p, "resultCells").map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => {
-            let (rsi, cells) = cell_list(&d.wb, t, CMD, 255)?;
+            // WHIQ (item 76): any number of result cells (255 was refused); the report's cells are bounded by the memory budget
+            let (rsi, cells) = cell_list(&d.wb, t, CMD, usize::MAX)?;
+            crate::pressure::cells_fit_or((cells.len() as u64 + 3) * (scenarios.len() as u64 + 2), "the scenario summary", "name fewer result cells")?;
             if rsi != si {
                 return Err(bad(CMD, "result cells must be on the scenarios' sheet"));
             }
@@ -644,8 +645,6 @@ fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
 
 // ---------------------------------------------------------------- data tables
 
-const MAX_TABLE_CELLS: u64 = 100_000;
-
 fn data_table(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.dataTable";
     let (si, r) = range_arg(s, p, "range", CMD)?;
@@ -659,9 +658,8 @@ fn data_table(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad(CMD, "the table needs at least two rows and two columns"));
     }
     let body = RangeRef::new(CellRef::new(r.start.row + 1, r.start.col + 1), r.end);
-    if body.count() > MAX_TABLE_CELLS {
-        return Err(bad(CMD, format!("the table body is too large ({MAX_TABLE_CELLS} cells max)")));
-    }
+    // WHIQ (item 76): any size Excel takes, bounded by the memory budget and said in words (100,000 cells was refused)
+    crate::pressure::cells_fit_or(body.count(), &format!("the data table {}", body.a1()), "make the table smaller, or in parts")?;
     for input in [row_in, col_in].into_iter().flatten() {
         if input.0 == si && r.contains(input.1) {
             return Err(EngineError::Other("Input cell reference is not valid.".into()));
@@ -816,12 +814,9 @@ fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         }
     };
     let (csi, crit) = range_arg(s, p, "criteria", CMD)?;
-    if list.height() < 1 || list.count() > 50_000_000 {
-        return Err(bad(CMD, "the list range is too large"));
-    }
-    if crit.width() > 1024 || crit.height() > 10_000 {
-        return Err(bad(CMD, "the criteria range is too large"));
-    }
+    // WHIQ (item 76): bounded by the memory budget, said in words (it was "too large" past 50,000,000 list cells, or a criteria range
+    // past 1,024 columns or 10,000 rows)
+    crate::pressure::cells_fit_or(list.count().saturating_add(crit.count()), &format!("filtering {}", list.a1()), "filter the rows that hold data, or in parts")?;
     let wb = &d.wb;
     let sh = wb.sheet(si).ok_or(EngineError::NoDocument)?;
     let csh = wb.sheet(csi).ok_or(EngineError::NoDocument)?;
@@ -1003,8 +998,6 @@ enum Key {
     Label(String),
 }
 
-const MAX_CONSOLIDATE_CELLS: u64 = 5_000_000;
-
 fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.consolidate";
     let func = str_param(p, "function").unwrap_or("sum").to_string();
@@ -1021,9 +1014,6 @@ fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
         .unwrap_or_default();
     if srcs.is_empty() {
         return Err(bad(CMD, "give at least one source range in `sources`"));
-    }
-    if srcs.len() > 255 {
-        return Err(bad(CMD, "too many sources (255 max)"));
     }
     let (dsi, dest) = match str_param(p, "destination") {
         Some(t) => {
@@ -1050,9 +1040,9 @@ fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     for t in &srcs {
         let (si, r) = parse_range(&d.wb, t, CMD)?;
         total = total.saturating_add(r.count());
-        if total > MAX_CONSOLIDATE_CELLS {
-            return Err(bad(CMD, "the sources are too large"));
-        }
+        // WHIQ (item 76): any number of sources of any size the memory budget holds, said in words (255 sources and 5,000,000 cells
+        // were refused)
+        crate::pressure::cells_fit_or(total, "the sources to consolidate", "consolidate fewer or smaller sources")?;
         let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
         let r0 = r.start.row + top as u32;
         let c0 = r.start.col + left as u32;

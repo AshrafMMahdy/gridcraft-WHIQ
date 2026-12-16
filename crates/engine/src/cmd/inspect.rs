@@ -75,7 +75,8 @@ fn inspect(s: &mut Session, _: &Json) -> Result<Json> {
         "structureProtected": wb.protected_structure,
         "codeName": wb.code_name,
         "macros": wb.vba_project.is_some(),
-        // (item 26, B60: the last 25 of each, the list rule, with how many there are)
+        // AGREED LIMIT (owner, 2026-11-28): the last 25 undo and redo labels, with how many there are (`undoCount`, `redoCount`) — why:
+        // item 26 rule 3, the list rule (B60) — arbitrary by agreement.
         "undo": d.undo.iter().rev().take(25).map(|e| e.label.clone()).collect::<Vec<_>>(),
         "undoCount": d.undo.len(),
         "redo": d.redo.iter().rev().take(25).map(|e| e.label.clone()).collect::<Vec<_>>(),
@@ -222,7 +223,8 @@ const UNLOCKED_SCAN: usize = 200_000;
 /// WHIQ: what a sheet's protection allows and what can still be edited (`null` unprotected).
 pub(crate) fn protection_json(wb: &gridcraft_model::Workbook, sh: &gridcraft_model::Sheet) -> Json {
     let Some(p) = &sh.protection else { return Json::Null };
-    // (25 shown, the list rule; `unlockedMore` counts the rest)
+    // AGREED LIMIT (owner, 2026-11-28): 25 unlocked ranges shown, `unlockedMore` counts the rest — why: item 26 rule 3, the list rule
+    // — arbitrary by agreement.
     let (cells, more, partial) = unlocked_ranges(wb, sh, 25);
     let allowed: Vec<&str> = [
         ("formatCells", p.format_cells),
@@ -264,7 +266,7 @@ pub(crate) fn protection_summary(wb: &gridcraft_model::Workbook, sh: &gridcraft_
     let ranges: Vec<String> = sh
         .edit_ranges
         .iter()
-        .take(10)
+        // WHIQ (item 76): every Allow Edit Range (the first 10 were named, the rest left out without a word)
         .map(|r| {
             format!(
                 "\"{}\" ({}{})",

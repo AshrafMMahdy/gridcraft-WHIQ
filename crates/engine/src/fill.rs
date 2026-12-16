@@ -436,7 +436,8 @@ pub fn flash_fill(cx: &mut Ctx, sheet: usize, at: CellRef) -> Result<usize> {
         top -= 1;
     }
     let mut bottom = at.row;
-    while bottom + 1 < gridcraft_core::MAX_ROWS && !sh.value(CellRef::new(bottom + 1, src_col)).is_empty() && bottom - top < 1_000_000 {
+    // WHIQ (item 76): the whole region, to the sheet's last row (it stopped at 1,000,000 rows and left the rest unfilled without a word)
+    while bottom + 1 < gridcraft_core::MAX_ROWS && !sh.value(CellRef::new(bottom + 1, src_col)).is_empty() {
         bottom += 1;
     }
     // Header row: skip a first row whose target is text and source looks like a header? Keep simple.
@@ -555,9 +556,9 @@ fn synthesize(src: &str, dst: &str) -> Vec<Program> {
     for prefer_neg in [false, true] {
         let mut pieces = Vec::new();
         let mut rest = dst;
-        let mut guard = 0;
-        while !rest.is_empty() && guard < 64 {
-            guard += 1;
+        // WHIQ (item 76): each step takes at least one character of `rest`, so this ends with it (a 64-piece guard left a longer
+        // output with no program, and Flash Fill filled nothing without a word)
+        while !rest.is_empty() {
             // Longest token (with any case) that prefixes `rest`.
             let mut best: Option<(usize, Piece)> = None;
             for (i, t) in toks.iter().enumerate() {

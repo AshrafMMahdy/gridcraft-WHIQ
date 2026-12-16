@@ -293,7 +293,7 @@ fn tool(name: &str, title: &str, desc: &str, schema: Value, hints: Hints) -> Val
 }
 
 /// WHIQ: tools whose answer carries one large text (kept whole, sent as its own content block).
-// AGREED LIMIT (owner, 2026-11-28): the preview's HTML and the Markdown read are not cut by the answer-size rule: they page by their own window (2,000,000 cells at most) and part size (1 KB to 64 MB) — why: item 26 rule 6, "Necessary limits - agreed" — necessary because a cut page cannot be drawn.
+// AGREED LIMIT (owner, 2026-11-28): the preview's HTML and the Markdown read are not cut by the answer-size rule: they page by their own window (2,000,000 cells at most) and part size (export_markdown's `max_bytes`: 1,024 to 114,688, the answer-size rule less room for the rest; refused outside it) — why: item 26 rule 6, "Necessary limits - agreed" — necessary because a cut page cannot be drawn.
 const BIG_TEXT: &[(&str, &str)] = &[("render_preview", "html"), ("export_markdown", "markdown")];
 
 /// Tools that write files, by their inner names (save is save_workbook / export_pdf / export_range, render render_range / render_sheet,
@@ -329,7 +329,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "server_status",
             "Server status",
-            "Health of this GridCraft server: version, memory in use, the open document (title, path, unsaved changes, sheets, \
+            "Health of this GridCraft server: version, memory in use and this process's memory budget, the open document (title, path, unsaved changes, sheets, \
              cells), jobs running or finished, whether a call is in progress, the read/write roots, the author, and any \
              recovered (auto-saved) files waiting to be reopened. Always answers at once, even while a long call runs.",
             obj(json!({}), &[]),
@@ -765,6 +765,8 @@ const MAX_INLINE_PNG: usize = 2 * 1024 * 1024;
 fn render(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> {
     let mut p = pick(a, &["range", "sheet", "scale", "gridlines", "headings", "path"]);
     if name == "render_sheet" {
+        // AGREED LIMIT (owner, 2026-11-28): 4,000 pixels on the longer side for a whole sheet when `max_pixels` is not given, said in the
+        // argument's description — why: item 26 rule 4, "Defaults - agreed" (classified in item 76) — arbitrary by agreement.
         p["maxPixels"] = json!(a.get("max_pixels").and_then(Value::as_f64).unwrap_or(4000.0));
         if let Some(o) = p.as_object_mut() {
             o.remove("range");
@@ -862,7 +864,11 @@ fn export_pdf(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
     if let Some(data) = v.get("base64").and_then(Value::as_str)
         && data.len() > crate::answer_cap::MAX_ANSWER_CHARS - 4096
     {
-        return Err(format!("the PDF is too large to return inline ({} bytes of base64): pass `path` to save it in the write root", data.len()));
+        return Err(format!(
+            "the PDF is too large to return inline: {} characters of base64, past the {} an answer carries (the answer-size rule, less room for the rest): pass `path` to save it in the write root",
+            data.len(),
+            crate::answer_cap::MAX_ANSWER_CHARS - 4096
+        ));
     }
     Ok(v)
 }
@@ -980,7 +986,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
     let defs = all_definitions();
     let Some(def) = defs.iter().find(|d| d["name"] == name) else {
         let names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
-        let near = contract::closest(name, names.iter().copied(), 3);
+        let near = contract::closest(name, names.iter().copied(), contract::CLOSEST);
         return ToolResult::failure(
             &ToolError::new(
                 "not_found",
@@ -1047,7 +1053,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
                     ));
                 }
                 Err(open) => {
-                    let near = contract::closest(h, open.iter().map(String::as_str), 3);
+                    let near = contract::closest(h, open.iter().map(String::as_str), contract::CLOSEST);
                     return ToolResult::failure(
                         &ToolError::new(
                             "not_found",
@@ -1783,7 +1789,7 @@ fn read_range(b: &mut dyn Backend, st: &CallState, a: &Args) -> Result<Value, To
             format!("there is no sheet `{}`", wanted.unwrap_or_default()),
             "use one of the sheets in `closest` (inspect lists them all)",
         )
-        .with("closest", json!(contract::closest(&prefix.unwrap_or_default(), names.iter().copied(), 5)))
+        .with("closest", json!(contract::closest(&prefix.unwrap_or_default(), names.iter().copied(), contract::CLOSEST)))
         .with("sheets", json!(names)));
     };
     let sheet_name = sheet["name"].as_str().unwrap_or("").to_string();
@@ -2026,7 +2032,7 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
     if m.contains("unknown command") {
         let wanted = a.get("command").and_then(Value::as_str).unwrap_or("");
         let ids = command_ids(b);
-        let near = contract::closest(wanted, ids.iter().map(String::as_str), 5);
+        let near = contract::closest(wanted, ids.iter().map(String::as_str), contract::CLOSEST);
         return ToolError::new("not_found", msg, "use one of the command ids in `closest`, or list_commands with a `query`")
             .with("closest", json!(near));
     }
@@ -2038,7 +2044,7 @@ pub fn classify(b: &mut dyn Backend, tool: &str, a: &Args, msg: &str) -> ToolErr
             .map(str::to_string)
             .or_else(|| a.get("range").or(a.get("cell")).and_then(Value::as_str).and_then(|r| split_sheet(r).0))
             .unwrap_or_default();
-        let near = contract::closest(&wanted, names.iter().map(String::as_str), 5);
+        let near = contract::closest(&wanted, names.iter().map(String::as_str), contract::CLOSEST);
         return ToolError::new("not_found", msg, "use one of the sheet names in `sheets`").with("closest", json!(near)).with("sheets", json!(names));
     }
     if m.contains("no such file") || m.contains("os error 2") || m.contains("cannot find the file") || m.contains("cannot find the path") {
@@ -2235,9 +2241,11 @@ fn nearby_files(path: &str) -> Vec<String> {
     }
     let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { return vec![] };
     let names: Vec<String> = std::fs::read_dir(&dir)
+        // AGREED LIMIT (owner, 2026-11-28): 5,000 names of the folder are looked at for the `closest` suggestions — the suggestions only —
+        // why: item 26 rule 5, "Timers, memory, and safety - agreed" (classified in item 76; as CadCraft's 2,000) — arbitrary by agreement.
         .map(|it| it.filter_map(|e| e.ok()).take(5000).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
-    contract::closest(&name, names.iter().map(String::as_str), 5).into_iter().map(|n| dir.join(n).display().to_string()).collect()
+    contract::closest(&name, names.iter().map(String::as_str), contract::CLOSEST).into_iter().map(|n| dir.join(n).display().to_string()).collect()
 }
 
 // ---------------------------------------------------------------- status
