@@ -30,16 +30,29 @@ fn the_journal_lets_its_oldest_commands_go_past_its_share_but_never_a_recording(
         notes.iter().any(|n| n.contains("action journal") && n.contains("is full") && n.contains("recording in progress keeps every step")),
         "{notes:?}"
     );
-    // said once a session, not on every command after it
-    for i in 0..3 {
-        s.execute("cell.set", json!({"cell": format!("Y{}", i + 1), "input": i})).unwrap();
+    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Three"})).unwrap();
+    assert_eq!(r["steps"], json!(3), "every recorded step, none of those before it: {r}");
+    // said once a session, not on every trim after it: four more big commands make the journal let go again
+    let len = s.journal.len();
+    for col in ["E", "F", "G", "H"] {
+        s.execute("range.setValues", big(col)).unwrap();
     }
+    assert!(s.journal.len() < len + 4, "the journal let go again ({} kept of {})", s.journal.len(), len + 4);
     assert!(s.take_memory_notes().is_empty(), "the journal's trim is said once");
-    // the journal never takes the room commands get: half of what the cells leave free, whatever the journal holds
-    let cells = s.doc().unwrap().resident_bytes();
+    // with no recording, the journal never takes the room commands get: half of what the cells leave free (counted from the
+    // workbook itself)
+    let cells: u64 = s.doc().unwrap().wb.sheets.iter().map(|sh| sh.cells.len() as u64).sum::<u64>() * gridcraft_model::CELL_BYTES;
     let budget = gridcraft_core::memory::budget();
     assert_eq!(gridcraft_engine::pressure::max_cells(), (budget - cells) / 2 / gridcraft_model::CELL_BYTES);
-    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Six"})).unwrap();
-    assert_eq!(r["steps"], json!(6), "every recorded step, none of those before it: {r}");
+    // a recording that outgrows the journal's half takes it from the commands' half, so the budget is never passed
+    s.execute("automate.recordActions", json!({})).unwrap();
+    for col in ["I", "J", "K", "L"] {
+        s.execute("range.setValues", big(col)).unwrap();
+    }
+    let cells: u64 = s.doc().unwrap().wb.sheets.iter().map(|sh| sh.cells.len() as u64).sum::<u64>() * gridcraft_model::CELL_BYTES;
+    let free = budget - cells;
+    assert!(s.journal_bytes > free / 2, "the recording's steps are all kept");
+    assert_eq!(gridcraft_engine::pressure::max_cells(), (free.saturating_sub(s.journal_bytes)) / gridcraft_model::CELL_BYTES);
+    s.execute("automate.recordActions", json!({"stop": true, "name": "Four"})).unwrap();
     gridcraft_core::memory::set_budget(0);
 }

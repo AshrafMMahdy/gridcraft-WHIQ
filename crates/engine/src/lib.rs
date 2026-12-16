@@ -375,7 +375,7 @@ impl Session {
         let mut before = self.mark();
         // WHIQ (item 76): what the open workbook's cells hold, for the commands' room ([`pressure::room_bytes`]) — set here, on the
         // thread and for the session that runs the command
-        pressure::set_held(self.docs.get(self.active).map_or(0, DocState::resident_bytes));
+        pressure::set_held(self.docs.get(self.active).map_or(0, DocState::resident_bytes), self.journal_bytes);
         let params = if params.is_null() { Json::Object(Default::default()) } else { params };
         // WHIQ: a sheet that cannot fit in the memory budget by itself is refused with the numbers.
         if let Some(e) = self.sheet_too_large_for(id, &params) {

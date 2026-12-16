@@ -16,7 +16,8 @@ fn the_memory_budget_bounds_cells_in_words_and_whole_columns_take_a_format() {
     s.execute("cell.set", json!({"cell": "C5", "input": "kept"})).unwrap();
     gridcraft_core::memory::set_budget(64 << 20);
     let most = gridcraft_engine::pressure::max_cells();
-    let held = gridcraft_engine::pressure::held_bytes();
+    // the cells held, counted from the workbook itself: every cell of every sheet at the engine's estimate of a loaded cell
+    let held: u64 = s.doc().unwrap().wb.sheets.iter().map(|sh| sh.cells.len() as u64).sum::<u64>() * gridcraft_model::CELL_BYTES;
     assert!(held > 0, "the cells are counted");
     assert_eq!(most, ((64 << 20) - held) / 2 / gridcraft_model::CELL_BYTES, "half of what the cells leave free of the budget");
     let c = gridcraft_engine::pressure::count;
@@ -107,4 +108,11 @@ fn whole_columns_painted_as_excel_does() {
     s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1", "apply": "A1:XFD1048576"})).unwrap();
     assert!(bold(&s, "XFD7") && bold(&s, "Z1048576") && !italic(&s, "Q7"), "row 7's own format is the painted one");
     assert_eq!(d(&s).active().unwrap().cells.len(), held_before, "no crossing cells written");
+    // cells picked up with different formats: a formatted row takes each column's own on its crossing cells (a row holds one format)
+    s.execute("home.insertSheet", json!({"name": "P"})).unwrap();
+    s.execute("home.bold", json!({"range": "B1"})).unwrap();
+    s.execute("home.italic", json!({"range": "5:5"})).unwrap();
+    s.execute_headless_all_read("edit.formatPainter", json!({"range": "A1:B1", "apply": "A1:XFD1048576"})).unwrap();
+    assert!(bold(&s, "B5") && bold(&s, "D5") && bold(&s, "B6") && bold(&s, "D6"), "B's format in B, D, … on row 5 as elsewhere");
+    assert!(!bold(&s, "A5") && !italic(&s, "A5") && !italic(&s, "C5") && !bold(&s, "C6"), "A's format in A, C, …");
 }

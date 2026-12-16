@@ -382,6 +382,11 @@ impl CellStore {
             self.remove(c);
             return;
         }
+        self.set_kept(c, cell);
+    }
+    /// Stores `cell` even when blank: a cell of the default format under a row (a column) with a format of its own keeps the
+    /// default format, as Excel keeps it (`<c r="A5"/>` in a formatted row), instead of showing the row's.
+    pub fn set_kept(&mut self, c: CellRef, cell: Cell) {
         let band = Arc::make_mut(self.bands_mut().entry(c.row / BAND).or_default());
         if band.rows.entry(c.row).or_default().insert(c.col, cell).is_none() {
             *self.len.get_mut() += 1;

@@ -4072,10 +4072,24 @@ fn item_76_limits_are_refused_in_words_or_gone() {
     assert_eq!(r["selection"], json!("B2"), "{r}");
     let r = s.execute("edit.goToSpecial", json!({"kind": "dataValidation"})).unwrap();
     assert_eq!(r["selection"], json!("B5:B10"), "{r}");
-    s.execute("home.hideColumns", json!({"range": "B:B"})).unwrap();
+    s.execute("home.hideColumns", json!({"cols": "B:B"})).unwrap();
     s.execute("selection.set", json!({"range": "A:C"})).unwrap();
     let r = s.execute("edit.goToSpecial", json!({"kind": "visible"})).unwrap();
     assert_eq!(r["count"], json!(2 * 1_048_576), "whole visible columns A and C: {r}");
+    // overlapping areas and rules: a cell is found and counted once
+    s.execute("selection.set", json!({"range": "A1:C3,A2:C4"})).unwrap();
+    let r = s.execute("edit.goToSpecial", json!({"kind": "visible"})).unwrap();
+    assert_eq!(r["count"], json!(8), "A1:A4 and C1:C4: {r}");
+    for range in ["E1:E10", "E1:F10"] {
+        let rule = json!({"type": "cellIs", "operator": "greaterThan", "value": "1", "preset": "lightRedFill"});
+        s.execute("home.conditionalFormat", json!({"range": range, "rule": rule})).unwrap();
+    }
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    let r = s.execute("edit.goToSpecial", json!({"kind": "conditionalFormats"})).unwrap();
+    assert_eq!(r["count"], json!(20), "E1:F10 once: {r}");
+    s.execute("selection.set", json!({"range": "B1:B7,B4:B9"})).unwrap();
+    let r = s.execute("edit.goToSpecial", json!({"kind": "dataValidation"})).unwrap();
+    assert_eq!(r["count"], json!(5), "B5:B9 once: {r}");
     s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
     let e = s.execute("pageLayout.headerFooter", json!({"header": "x".repeat(256)})).unwrap_err().to_string();
     assert!(e.contains("at most 255 characters") && e.contains("256"), "{e}");

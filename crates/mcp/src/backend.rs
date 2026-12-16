@@ -17,6 +17,10 @@ pub struct DocSnapshot {
     pub path: Option<String>,
     pub dirty: bool,
     pub cells: u64,
+    /// WHIQ (item 76): what the cells in memory take (a sheet not loaded, or moved to disk, takes nothing), and the session's action
+    /// journal (the active document's snapshot only), for `server_status`'s room.
+    pub resident_bytes: u64,
+    pub journal_bytes: u64,
     pub sheets: Vec<String>,
     /// WHIQ: the document handle calls name it by (`document: "doc-7"`).
     pub handle: String,

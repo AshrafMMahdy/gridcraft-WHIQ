@@ -116,7 +116,9 @@ impl Backend for Headless {
             .collect();
         // WHIQ: every other open workbook too, so auto-save covers all unsaved work.
         let others = self.session.documents().iter().filter(|o| o.uid != d.uid).map(|o| doc_snapshot(o, vec![], vec![])).collect();
-        Some(doc_snapshot(d, open, others))
+        let mut snap = doc_snapshot(d, open, others);
+        snap.journal_bytes = self.session.journal_bytes;
+        Some(snap)
     }
 
     fn has_handles(&self) -> bool {
@@ -254,6 +256,8 @@ fn doc_snapshot(
         path: d.path.clone(),
         dirty: d.is_dirty(),
         cells: d.wb.sheets.iter().map(|s| s.cells.len() as u64).sum(),
+        resident_bytes: d.resident_bytes(),
+        journal_bytes: 0,
         sheets: d.wb.sheets.iter().map(|s| s.name.clone()).collect(),
         handle: crate::backend::handle_of(d.uid),
         open,

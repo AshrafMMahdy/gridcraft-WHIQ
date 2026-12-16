@@ -204,7 +204,13 @@ impl Sheet {
     /// Replaces content, removing any picture at this address. Style-only edits use set_style.
     pub fn set_cell(&mut self, c: CellRef, cell: Cell) {
         self.cell_pictures.remove(&c);
-        self.cells.set(c, cell);
+        self.store(c, cell);
+    }
+    /// Stores `cell`; a blank one is dropped unless its row or column has a format of its own, which would show through it (Excel
+    /// keeps such a cell with the default format).
+    pub fn store(&mut self, c: CellRef, cell: Cell) {
+        let shows_through = self.rows.get(&c.row).is_some_and(|r| r.style.is_some()) || self.cols.get(&c.col).is_some_and(|i| i.style.is_some());
+        if cell.is_blank() && shows_through { self.cells.set_kept(c, cell) } else { self.cells.set(c, cell) }
     }
     pub fn remove_cell(&mut self, c: CellRef) -> Option<Cell> {
         self.cell_pictures.remove(&c);
@@ -227,7 +233,7 @@ impl Sheet {
     pub fn set_style(&mut self, c: CellRef, style: StyleId) {
         let mut cell = self.cells.get(c).cloned().unwrap_or_default();
         cell.style = style;
-        self.cells.set(c, cell);
+        self.store(c, cell);
     }
 
     // ---- geometry

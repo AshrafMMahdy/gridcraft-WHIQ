@@ -487,16 +487,17 @@ impl Shared {
         v["memory"]["limit_bytes"] = json!(self.config.max_memory_bytes);
         // the engine's own estimate of a loaded cell (one fact: it was 160 here and 105 in the engine)
         let cell_bytes = gridcraft_engine::model::CELL_BYTES;
-        let held = snap.as_ref().map_or(0, |s| s.cells.saturating_mul(cell_bytes));
+        let held = snap.as_ref().map_or(0, |s| s.resident_bytes);
         if v["memory"]["rss_bytes"].is_null() && snap.is_some() {
-            // No RSS reading on this platform: an estimate from the cell count.
+            // No RSS reading on this platform: an estimate from the cells in memory.
             v["memory"]["estimated_bytes"] = json!(held);
         }
-        // WHIQ (item 76): what one command may still add — half of what the open workbook's cells leave free of the budget, in cells
-        // (the agent instructions point here)
+        // WHIQ (item 76): what one command may still add — the engine's own figure (half of what the open workbook's cells in memory
+        // leave free of the budget, less what a recording has outgrown of the journal's half), in cells (the agent instructions point here)
         let budget = gridcraft_engine::core::memory::budget();
         v["memory"]["budget_bytes"] = json!(budget);
-        v["memory"]["cells_one_command_may_add"] = json!(budget.saturating_sub(held) / 2 / cell_bytes);
+        let journal = snap.as_ref().map_or(0, |s| s.journal_bytes);
+        v["memory"]["cells_one_command_may_add"] = json!(gridcraft_engine::pressure::command_room(held, journal) / cell_bytes);
         v
     }
 

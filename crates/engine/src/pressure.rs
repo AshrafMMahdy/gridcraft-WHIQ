@@ -22,25 +22,44 @@ pub fn share() -> u64 {
 }
 
 thread_local! {
-    /// What the open workbook's cells hold, set when a command starts and when it ends ([`Session::execute`]), on the thread that
-    /// runs the command.
-    static HELD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// What the open workbook's cells and the action journal hold, set when a command starts and between commands
+    /// ([`Session::execute`]), on the thread that runs the command.
+    static HELD: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-/// About what the open workbook's cells hold now.
+/// About what the open workbook's cells hold now (those in memory).
 pub fn held_bytes() -> u64 {
-    HELD.with(std::cell::Cell::get)
+    HELD.with(std::cell::Cell::get).0
 }
 
-pub(crate) fn set_held(bytes: u64) {
-    HELD.with(|h| h.set(bytes));
+pub(crate) fn set_held(cells: u64, journal: u64) {
+    HELD.with(|h| h.set((cells, journal)));
 }
 
-/// WHIQ (item 76): what a command may add, and what the action journal may keep: each half of what the open workbook's cells leave
-/// free of the memory budget (the same halving as [`share`]). Neither can take the other's half, and a sheet the budget let open
-/// always leaves room to edit it.
+/// What the open workbook's cells leave free of the memory budget.
+fn free_bytes() -> u64 {
+    gridcraft_core::memory::budget().saturating_sub(held_bytes())
+}
+
+/// WHIQ (item 76): what the action journal may keep: half of what the open workbook's cells leave free of the memory budget (the
+/// same halving as [`share`]); the other half is the commands' ([`room_bytes`]).
+pub fn journal_room() -> u64 {
+    free_bytes() / 2
+}
+
+/// WHIQ (item 76): what a command may add: half of what the open workbook's cells leave free of the memory budget — less when a
+/// recording in progress (whose steps are all kept) holds more than the journal's half, so cells, journal and command together stay
+/// within the budget.
 pub fn room_bytes() -> u64 {
-    gridcraft_core::memory::budget().saturating_sub(held_bytes()) / 2
+    let (cells, journal) = HELD.with(std::cell::Cell::get);
+    command_room(cells, journal)
+}
+
+/// [`room_bytes`] for a workbook whose cells in memory hold `cells` bytes and an action journal of `journal` bytes (the MCP's
+/// `server_status` reports it from these, outside a command).
+pub fn command_room(cells: u64, journal: u64) -> u64 {
+    let free = gridcraft_core::memory::budget().saturating_sub(cells);
+    (free / 2).min(free.saturating_sub(journal))
 }
 
 /// WHIQ (item 76): the most cells a command may add at once — those that fit in [`room_bytes`], at the memory a loaded cell takes
@@ -80,12 +99,23 @@ pub fn past_cells(takes: &str, instead: &str) -> String {
     let most = max_cells();
     format!(
         "{takes}; {} more fit now: a command may take half of what the open workbook's cells (about {}) leave free of this process's \
-{} memory budget ({}). Nothing was done: {}",
+{} memory budget ({}){}. Nothing was done: {}",
         count(most),
         mb(held_bytes()),
         mb(budget),
         gridcraft_core::memory::budget_source(),
-        if most == 0 { "close other workbooks or save and reopen this one (its cells take the whole budget)" } else { instead }
+        if room_bytes() < free_bytes() / 2 { ", less the part of the action journal's half a recording in progress has outgrown" } else { "" },
+        if most == 0 { no_room() } else { instead.to_string() }
+    )
+}
+
+/// What to do when the open workbook's cells leave no room for a command: they are the active workbook's cells in memory.
+pub fn no_room() -> String {
+    format!(
+        "this workbook's cells take about {} of the {} memory budget, leaving nothing for a command: delete what is not needed, split \
+the workbook into smaller ones, or start the engine with a larger budget (--max-memory-mb)",
+        mb(held_bytes()),
+        mb(gridcraft_core::memory::budget())
     )
 }
 
@@ -258,15 +288,15 @@ impl Session {
                 swap_in(wb, &swaps, &mut done, &mut keep);
             }
         }
-        // WHIQ (item 76): the action journal keeps what fits in its half of what the cells leave free ([`room_bytes`]); past it its
+        // WHIQ (item 76): the action journal keeps what fits in its half of what the cells leave free ([`journal_room`]); past it its
         // oldest commands go — never a step of a recording in progress, whose start moves with it — and that is said once (from then
         // on the journal keeps the latest commands that fit). Counted in bytes, so it holds without a memory probe (desktop, CLI).
         if self.journal.is_empty() {
             self.journal_bytes = 0;
         }
         let cells = self.docs.get(self.active).map_or(0, DocState::resident_bytes);
-        set_held(cells);
-        let room = room_bytes();
+        set_held(cells, self.journal_bytes);
+        let room = journal_room();
         if self.journal_bytes > room {
             let keep_from = self.recording.unwrap_or(self.journal.len());
             let (mut n, mut freed) = (0usize, 0u64);
@@ -294,6 +324,7 @@ progress keeps every step",
                 }
             }
         }
+        set_held(cells, self.journal_bytes);
         for n in notes {
             log::warn!("{n}");
             if !self.memory_notes.contains(&n) {

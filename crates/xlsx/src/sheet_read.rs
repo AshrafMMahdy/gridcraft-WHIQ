@@ -618,7 +618,7 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
     }
     let value = if formula.is_none() && st.dynamic.iter().any(|r| r.contains(pos) && r.start != pos) { Value::Empty } else { value };
     // WHIQ: the model keeps the formula's text, not its parse (it parses again on use).
-    sheet.cells.set(pos, Cell { value, formula: formula.map(|f| Arc::new(f.without_parse())), style });
+    sheet.store(pos, Cell { value, formula: formula.map(|f| Arc::new(f.without_parse())), style });
 }
 
 fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynamic: bool) -> Option<Formula> {

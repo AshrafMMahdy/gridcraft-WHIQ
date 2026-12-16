@@ -765,18 +765,39 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     // memory it takes and said in words.
     let single = d.selection.is_single_cell();
     let whole = RangeRef::new(CellRef::new(0, 0), CellRef::new(gridcraft_core::MAX_ROWS - 1, gridcraft_core::MAX_COLS - 1));
-    let areas: Vec<RangeRef> = if single { vec![whole] } else { d.selection.ranges.clone() };
+    // the areas without their overlaps, so a cell in two of them is found and counted once
+    let mut areas: Vec<RangeRef> = Vec::new();
+    for a in if single { vec![whole] } else { d.selection.ranges.clone() } {
+        add_disjoint(&mut areas, a);
+    }
     let used = sheet.used_range();
     let held_areas: Vec<RangeRef> = areas.iter().filter_map(|a| used.and_then(|u| u.intersection(a))).collect();
     let mut hits: Vec<CellRef> = Vec::new();
     let mut found: Vec<RangeRef> = Vec::new();
-    // a hit is held as a cell position until the areas are made: 16 bytes each, within what a command may take
-    let most = crate::pressure::room_bytes() / 16;
-    let full = |n: usize| -> Result<()> {
+    // a hit is held as a cell position (or, for notes, rules and visible cells, as an area) until the selection is made: 16 bytes
+    // each, within what a command may take
+    let room = crate::pressure::room_bytes();
+    let most = room / 16;
+    let what = match kind {
+        "blanks" => "the blank cells".to_string(),
+        "visible" => "the visible cells".to_string(),
+        "comments" | "notes" => "the cells with notes".to_string(),
+        "conditionalFormats" => "the cells with conditional formats".to_string(),
+        "dataValidation" => "the cells with data validation".to_string(),
+        k => format!("the cells with {k}"),
+    };
+    let full = |n: usize, unit: &str| -> Result<()> {
         if n as u64 > most {
-            return Err(EngineError::Other(crate::pressure::past_cells(
-                &format!("selecting the cells with {kind} finds more than {} cells", crate::pressure::count(most)),
-                "look in a smaller range",
+            return Err(EngineError::Other(format!(
+                "selecting {what} finds more than {} {unit}: each is held while the selection is made, 16 bytes a {}, and a command may \
+take {} — half of what the open workbook's cells (about {}) leave free of this process's {} memory budget ({}). Nothing was selected: {}",
+                crate::pressure::count(most),
+                unit.trim_end_matches('s'),
+                crate::pressure::mb(room),
+                crate::pressure::mb(crate::pressure::held_bytes()),
+                crate::pressure::mb(gridcraft_core::memory::budget()),
+                gridcraft_core::memory::budget_source(),
+                if most == 0 { crate::pressure::no_room() } else { "look in a smaller range".to_string() }
             )));
         }
         Ok(())
@@ -798,7 +819,7 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
                     };
                     if ok {
                         hits.push(c);
-                        full(hits.len())?;
+                        full(hits.len(), "cells")?;
                     }
                 }
             }
@@ -811,14 +832,14 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                     if sheet.value(c).is_empty() {
                         hits.push(c);
-                        full(hits.len())?;
+                        full(hits.len(), "cells")?;
                     }
                 }
             }
         }
         "comments" | "notes" => {
             hits.extend(sheet.comments.keys().filter(|c| areas.iter().any(|a| a.contains(**c))).copied());
-            full(hits.len())?;
+            full(hits.len(), "cells")?;
         }
         "conditionalFormats" | "dataValidation" => {
             let rules: Vec<RangeRef> = if kind == "conditionalFormats" {
@@ -826,12 +847,13 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
             } else {
                 sheet.validations.iter().flat_map(|dv| dv.ranges.iter().copied()).collect()
             };
+            // each rule's ranges within each area, less what an earlier rule already found (two rules on one cell: one cell)
             for r in rules {
+                gridcraft_core::cancel::checkpoint();
                 for a in &areas {
-                    if let Some(x) = r.intersection(a)
-                        && !found.contains(&x)
-                    {
-                        found.push(x);
+                    if let Some(x) = r.intersection(a) {
+                        add_disjoint(&mut found, x);
+                        full(found.len(), "areas")?;
                     }
                 }
             }
@@ -858,7 +880,7 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
                 for (r0, r1) in &rows {
                     for (c0, c1) in &cols {
                         found.push(RangeRef::new(CellRef::new(*r0, *c0), CellRef::new(*r1, *c1)));
-                        full(found.len())?;
+                        full(found.len(), "areas")?;
                     }
                 }
             }
@@ -878,6 +900,37 @@ fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     d.selection = crate::Selection { active: first, anchor: first, ranges };
     Ok(json!({"selection": d.selection.a1(), "count": count}))
+}
+
+/// `a` less `b`: up to four ranges (above, below, left and right of their overlap).
+fn subtract(a: RangeRef, b: RangeRef) -> Vec<RangeRef> {
+    let Some(i) = a.intersection(&b) else { return vec![a] };
+    let mut out = Vec::new();
+    if i.start.row > a.start.row {
+        out.push(RangeRef::new(a.start, CellRef::new(i.start.row - 1, a.end.col)));
+    }
+    if i.end.row < a.end.row {
+        out.push(RangeRef::new(CellRef::new(i.end.row + 1, a.start.col), a.end));
+    }
+    if i.start.col > a.start.col {
+        out.push(RangeRef::new(CellRef::new(i.start.row, a.start.col), CellRef::new(i.end.row, i.start.col - 1)));
+    }
+    if i.end.col < a.end.col {
+        out.push(RangeRef::new(CellRef::new(i.start.row, i.end.col + 1), CellRef::new(i.end.row, a.end.col)));
+    }
+    out
+}
+
+/// Add `r` to `out` without what `out` already covers, so the ranges stay disjoint (their cell counts add up to the cells covered).
+fn add_disjoint(out: &mut Vec<RangeRef>, r: RangeRef) {
+    let mut pieces = vec![r];
+    for e in out.iter() {
+        pieces = pieces.into_iter().flat_map(|p| subtract(p, *e)).collect();
+        if pieces.is_empty() {
+            return;
+        }
+    }
+    out.extend(pieces);
 }
 
 /// Merges cells into vertical runs per column (a compact multi-area selection).
@@ -2167,8 +2220,16 @@ Apply them to the same shape higher up or further left{}",
             // The whole sheet painted: the crossing rows (columns) take the format as their own, as formatting the whole sheet does —
             // from the one row (column) picked up, or each from its own line when the whole sheet was picked up — not a cell per line.
             let whole_sheet = dest.is_full_rows() && dest.is_full_cols();
+            // A row (column) takes one format: the shortcut holds only when what was picked up has one format along the crossing line
+            // (one cell, or cells formatted alike); cells picked up with different formats are painted on the crossing cells.
+            let one_format = whole_src || {
+                let along = if lines_cols { src.start.row } else { src.start.col };
+                let mut styles = (0..span).map(|k| src_sheet.style_id(cell_at(src_first + k, along)));
+                let first_style = styles.next();
+                styles.all(|st| Some(st) == first_style)
+            };
             let mut crossing: BTreeSet<u32> = BTreeSet::new();
-            if whole_sheet && (!whole_src || (src.is_full_rows() && src.is_full_cols())) {
+            if whole_sheet && one_format && (!whole_src || (src.is_full_rows() && src.is_full_cols())) {
                 let lines: Vec<u32> =
                     crossing_styled(dest_sh).into_iter().chain(if whole_src { crossing_styled(src_sheet) } else { Vec::new() }).collect();
                 for l in lines {
