@@ -73,7 +73,8 @@ const BLOCKS: &[&str] = &[
 /// WHIQ (owner, 2026-12-15, after item 78: "Excel would paste the whole page"): the whole page in order, as Excel pastes a web page —
 /// each block of text outside a table (a heading, a paragraph, a list item) a row of one cell, each table's rows as its grid, a
 /// table nested in a cell read as that cell's text. The page's title, scripts and styles are not read. (Only its first table was read,
-/// and the rest of the page left out.)
+/// and the rest of the page left out.) WHIQ (point 127, Excel 16 opening a page): a table's caption is a row above it, merged across
+/// the table; a heading, a paragraph and a table are each followed by an empty row before what comes next on the page.
 pub(crate) fn read_page(html: &str) -> HtmlTable {
     let mut t = HtmlTable::default();
     // WHIQ (item 68): HTML larger than this process's memory budget is not read (the paste says so)
@@ -85,13 +86,18 @@ pub(crate) fn read_page(html: &str) -> HtmlTable {
     // tables open around the point read (1: a table of the page; more: a table nested in one of its cells), and where the table of
     // the page began
     let (mut depth, mut table_start) = (0usize, 0usize);
+    // the open table's caption, as it is read, and the row it was set in; the row the open table began at (its caption's or its own)
+    let (mut caption, mut caption_row, mut table_first): (Option<String>, Option<usize>, usize) = (None, None, 0);
+    // a heading or paragraph open (the rows there were when it opened), and an empty row owed before the next row of the page
+    let (mut spaced, mut gap): (Option<usize>, bool) = (None, false);
     let mut rest = html;
     while !rest.is_empty() {
         let lt = rest.find('<').unwrap_or(rest.len());
         let text = rest.get(..lt).unwrap_or_default();
-        match (depth, cell.as_mut()) {
-            (0, _) => block.push_str(text),
-            (_, Some((c, ..))) => c.text.push_str(text),
+        match (depth, cell.as_mut(), caption.as_mut()) {
+            (0, ..) => block.push_str(text),
+            (_, Some((c, ..)), _) => c.text.push_str(text),
+            (1, None, Some(c)) => c.push_str(text),
             _ => {}
         }
         rest = rest.get(lt..).unwrap_or_default();
@@ -120,8 +126,13 @@ pub(crate) fn read_page(html: &str) -> HtmlTable {
             ("table", false) => {
                 depth += 1;
                 if depth == 1 {
-                    text_row(&mut t, &mut block);
+                    text_row(&mut t, &mut block, &mut gap);
+                    if std::mem::take(&mut gap) {
+                        t.rows.push(Vec::new());
+                    }
                     table_start = t.rows.len();
+                    table_first = table_start;
+                    (caption, caption_row) = (None, None);
                     t.down.clear();
                 } else if let Some((c, ..)) = cell.as_mut() {
                     c.text.push(' ');
@@ -131,6 +142,8 @@ pub(crate) fn read_page(html: &str) -> HtmlTable {
                 depth -= 1;
                 if depth == 0 {
                     end_table(&mut t, &mut cell, table_start);
+                    caption_span(&mut t, caption_row, table_start);
+                    gap = t.rows.len() > table_first;
                 } else if let Some((c, ..)) = cell.as_mut() {
                     c.text.push(' ');
                 }
@@ -153,29 +166,76 @@ pub(crate) fn read_page(html: &str) -> HtmlTable {
                 cell = Some((HtmlCell { text: String::new(), num }, span, rows));
             }
             ("td" | "th", true) | ("tr", true) if depth == 1 => finish(&mut t, &mut cell),
-            // inside a cell, a line break or a nested table's cell boundary is a space
-            ("br" | "td" | "th" | "tr" | "p" | "div" | "li", _) if depth > 0 => {
-                if let Some((c, ..)) = cell.as_mut() {
-                    c.text.push(' ');
+            ("caption", false) if depth == 1 => {
+                finish(&mut t, &mut cell);
+                caption = Some(String::new());
+            }
+            ("caption", true) if depth == 1 => {
+                let text = decode(&caption.take().unwrap_or_default());
+                if !text.is_empty() {
+                    // set first, it heads the table; set after rows (HTML allows it), it stays where it was read, unmerged
+                    let first = t.rows.len() == table_start;
+                    t.rows.push(vec![HtmlCell { text, num: None }]);
+                    if first {
+                        caption_row = Some(table_start);
+                        table_start = t.rows.len();
+                    }
                 }
             }
-            (n, _) if depth == 0 && BLOCKS.contains(&n) => text_row(&mut t, &mut block),
+            // inside a cell, a line break or a nested table's cell boundary is a space
+            ("br" | "td" | "th" | "tr" | "p" | "div" | "li", _) if depth > 0 => {
+                if let Some(c) = cell.as_mut().map(|(c, ..)| &mut c.text).or(caption.as_mut()) {
+                    c.push(' ');
+                }
+            }
+            (n, _) if depth == 0 && BLOCKS.contains(&n) => {
+                text_row(&mut t, &mut block, &mut gap);
+                // a heading or paragraph that wrote a row is followed by an empty one (one opened inside another closes it, as in HTML)
+                if SPACED.contains(&n) {
+                    if spaced.take().is_some_and(|k| t.rows.len() > k) {
+                        gap = true;
+                    }
+                    if !closing {
+                        spaced = Some(t.rows.len());
+                    }
+                }
+            }
             _ => {}
         }
     }
     if depth > 0 {
         end_table(&mut t, &mut cell, table_start);
+        caption_span(&mut t, caption_row, table_start);
     }
-    text_row(&mut t, &mut block);
+    text_row(&mut t, &mut block, &mut gap);
     t
 }
 
-/// A block of text read outside a table becomes a row of one cell (nothing when it holds only spaces).
-fn text_row(t: &mut HtmlTable, block: &mut String) {
+/// The blocks Excel follows with an empty row (as the paragraph spacing of the page): headings and paragraphs. (A table is too.)
+const SPACED: &[&str] = &["p", "h1", "h2", "h3", "h4", "h5", "h6"];
+
+/// A block of text read outside a table becomes a row of one cell (nothing when it holds only spaces), after the empty row owed
+/// to the heading, paragraph or table before it.
+fn text_row(t: &mut HtmlTable, block: &mut String, gap: &mut bool) {
     let text = decode(block);
     block.clear();
     if !text.is_empty() {
+        if std::mem::take(gap) {
+            t.rows.push(Vec::new());
+        }
         t.rows.push(vec![HtmlCell { text, num: None }]);
+    }
+}
+
+/// A table's caption row (`row`) merged across the table read from `start`, as Excel sets it.
+fn caption_span(t: &mut HtmlTable, row: Option<usize>, start: usize) {
+    let Some(r) = row else { return };
+    let width = t.rows.get(start..).unwrap_or_default().iter().map(Vec::len).max().unwrap_or(0);
+    if width > 1 {
+        if let Some(cells) = t.rows.get_mut(r) {
+            cells.resize(width, HtmlCell::default());
+        }
+        t.spans.push((r, 0, 1, width));
     }
 }
 

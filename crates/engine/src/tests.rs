@@ -3959,24 +3959,54 @@ fn a_pasted_file_is_decoded_and_its_spans_kept() {
     )
     .unwrap();
     let r = s.execute_headless_all_read("edit.paste", json!({"path": f.to_str().unwrap(), "at": "H1"})).unwrap();
-    assert_eq!(r["rows"], 8, "{r}");
+    assert_eq!(r["rows"], 12, "{r}");
     // a head left open (HTML allows it) does not hide the page
     let g = dir.join("open-head.html");
     std::fs::write(&g, "<html><head><meta charset=utf-8><title>T</title><body><p>Rates</p><table><tr><td>x</td></tr></table>").unwrap();
     s.execute_headless_all_read("edit.paste", json!({"path": g.to_str().unwrap(), "at": "M1"})).unwrap();
-    assert_eq!((text(&s, "M1"), text(&s, "M2")), (Value::text("Rates"), Value::text("x")));
-    let col = |s: &Session, c: &str| (1..=8).map(|i| text(s, &format!("{c}{i}"))).collect::<Vec<_>>();
+    assert_eq!((text(&s, "M1"), text(&s, "M2"), text(&s, "M3")), (Value::text("Rates"), Value::Empty, Value::text("x")));
+    let col = |s: &Session, c: &str| (1..=12).map(|i| text(s, &format!("{c}{i}"))).collect::<Vec<_>>();
     let t = |x: &str| Value::text(x);
+    let e = Value::Empty;
+    // WHIQ (point 127): as Excel 16 opens the page, a heading, a paragraph and a table are each followed by an empty row
     assert_eq!(
         col(&s, "H"),
-        vec![t("Bill No. 3"), t("a"), t("then & after"), t("one"), t("two"), t("b"), Value::Empty, t("end")],
+        vec![t("Bill No. 3"), e.clone(), t("a"), e.clone(), t("then & after"), e.clone(), t("one"), t("two"), t("b"), e.clone(), e, t("end")],
         "the page's text and tables in order"
     );
-    assert_eq!(text(&s, "I2"), Value::number(1.0));
-    assert_eq!(text(&s, "I6"), t("in ner"));
-    assert_eq!(text(&s, "I7"), t("c"));
+    assert_eq!(text(&s, "I3"), Value::number(1.0));
+    assert_eq!(text(&s, "I9"), t("in ner"));
+    assert_eq!(text(&s, "I10"), t("c"));
     // the rowspan of 3 is cut to its table's two rows (it ran into the text after it)
-    assert!(r["merged"].as_array().is_some_and(|m| m.contains(&json!("H6:H7"))), "{r}");
+    assert!(r["merged"].as_array().is_some_and(|m| m.contains(&json!("H9:H10"))), "{r}");
+    // WHIQ (point 127): a table's caption is a row above it, merged across the table, as Excel sets it
+    let c = dir.join("captions.html");
+    std::fs::write(
+        &c,
+        "<h2>Section E</h2><p>Finishes.</p><table><caption>E.1 Partitions,<br>ceilings and floors</caption><tr><th>Item</th><th>Qty</th><th>Rate</th></tr>\
+         <tr><td>E.1.1</td><td>12</td><td>4.5</td></tr></table><p>Next.</p><table><tr><td>z</td></tr><caption>late</caption></table>",
+    )
+    .unwrap();
+    let r = s.execute_headless_all_read("edit.paste", json!({"path": c.to_str().unwrap(), "at": "P1"})).unwrap();
+    assert_eq!(
+        (1..=11).map(|i| text(&s, &format!("P{i}"))).collect::<Vec<_>>(),
+        vec![
+            t("Section E"),
+            Value::Empty,
+            t("Finishes."),
+            Value::Empty,
+            t("E.1 Partitions, ceilings and floors"),
+            t("Item"),
+            t("E.1.1"),
+            Value::Empty,
+            t("Next."),
+            Value::Empty,
+            t("z"),
+        ]
+    );
+    assert_eq!(text(&s, "P12"), t("late"), "a caption set after the table's rows is kept where it was read");
+    assert_eq!(text(&s, "R7"), Value::number(4.5));
+    assert_eq!(r["merged"], json!(["P5:R5"]), "{r}");
     let e = s.execute_headless_all_read("edit.paste", json!({"path": "page.mht"})).unwrap_err().to_string();
     assert!(e.contains("save it as a web page"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
