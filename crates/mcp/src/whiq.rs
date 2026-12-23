@@ -1284,7 +1284,17 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
             if hit && let Some(l) = v.as_array_mut() {
                 l.insert(0, entry);
             }
-            Ok(paged(v, a))
+            // WHIQ (ledger point 122, owner 2026-12-23): a query's matches this page leaves out are named by id, so no command sits
+            // behind a page
+            let ids: Vec<Value> = if q.is_empty() { Vec::new() } else { v.as_array().into_iter().flatten().filter_map(|c| c.get("id").cloned()).collect() };
+            let mut out = paged(v, a);
+            let (from, shown) = (out["offset"].as_u64().unwrap_or(0) as usize, out["items"].as_array().map_or(0, Vec::len));
+            let not_shown: Vec<Value> =
+                ids.into_iter().enumerate().filter(|(i, _)| *i < from || *i >= from.saturating_add(shown)).map(|(_, id)| id).collect();
+            if !not_shown.is_empty() {
+                out["not_shown"] = Value::Array(not_shown);
+            }
+            Ok(out)
         }
         "execute_command" => execute_command(b, a, warnings),
         "open_workbook" => {

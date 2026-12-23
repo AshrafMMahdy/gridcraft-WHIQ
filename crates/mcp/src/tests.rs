@@ -1414,3 +1414,18 @@ fn item63_review_charts_spans_and_tables() {
     std::io::Read::read_to_string(&mut zip.by_name("xl/charts/chart1.xml").unwrap(), &mut chart).unwrap();
     assert!(chart.contains("<c:tx><c:v>FY24</c:v></c:tx>"), "{chart}");
 }
+
+/// WHIQ (ledger point 122, owner 2026-12-23): a query's matches past the page are named by id, so no command sits behind a page.
+#[test]
+fn a_query_names_the_matches_its_page_leaves_out() {
+    let mut s = server();
+    let all = ok(&mut s, "list_commands", json!({"query": "insert"}));
+    let every: Vec<&str> = all["items"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert!(every.len() > 6 && all.get("not_shown").is_none(), "every match shown, nothing named: {all}");
+    let page = ok(&mut s, "list_commands", json!({"query": "insert", "offset": 2, "limit": 3}));
+    let shown: Vec<&str> = page["items"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    let named: Vec<&str> = page["not_shown"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+    assert_eq!(shown, every[2..5]);
+    assert_eq!(named, [&every[..2], &every[5..]].concat(), "the ids before and after the page, in order");
+    assert!(ok(&mut s, "list_commands", json!({"limit": 3})).get("not_shown").is_none(), "no query: a page of the whole list, as asked");
+}
