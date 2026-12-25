@@ -193,7 +193,15 @@ pub fn specs() -> Vec<CommandSpec> {
             new_script
         ),
         cmd!(query "automate.allScripts", "All Scripts", ["Automate", "Scripting Tools"], None, "{} → saved scripts", has_doc, all_scripts),
-        cmd!("automate.runScript", "Run Script", [], None, "{name | path: a script file — a list of {command, params}, as a recorded script holds}", has_doc, run_script),
+        cmd!(
+            "automate.runScript",
+            "Run Script",
+            [],
+            None,
+            "{name | path: a script file — a list of {command, params}, as a recorded script holds}",
+            has_doc,
+            run_script
+        ),
         cmd!("automate.deleteScript", "Delete Script", [], None, "{name}", has_doc, delete_script),
         // Cell controls, themes, borders, styles
         cmd!(
@@ -700,12 +708,27 @@ const WATCH_NAME: &str = "_sc_watch";
 
 /// Workbook-level JSON stored in a hidden defined name (round-trips through XLSX).
 fn stash_get(wb: &Workbook, key: &str) -> Json {
-    wb.names
-        .iter()
-        .find(|n| n.name == key)
-        .and_then(|n| n.formula.strip_prefix('"').and_then(|t| t.strip_suffix('"')).map(|t| t.replace("\"\"", "\"")))
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(json!({}))
+    wb.names.iter().find(|n| n.name == key).and_then(|n| stash_text(&n.formula)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))
+}
+
+/// WHIQ (point 136): the stored text, one quoted constant or — read back from a file — the pieces the writer joined with `&`
+/// (`("…"&"…")`, a file's text constant holding at most 255 characters), so a recorded script of any length opens again.
+fn stash_text(formula: &str) -> Option<String> {
+    fn join(e: &gridcraft_formula::Expr, out: &mut String) -> bool {
+        use gridcraft_formula::{BinOp, Expr};
+        match e {
+            Expr::Text(t) => {
+                out.push_str(t);
+                true
+            }
+            Expr::Paren(x) => join(x, out),
+            Expr::Binary(BinOp::Concat, x, y) => join(x, out) && join(y, out),
+            _ => false,
+        }
+    }
+    let e = gridcraft_formula::parse(formula.trim_start_matches('=')).ok()?;
+    let mut out = String::new();
+    join(&e, &mut out).then_some(out)
 }
 
 /// Like `stash_get`, for the name-keyed lists (views, scripts): a stored value that is not a JSON object is treated as empty.
@@ -1040,7 +1063,10 @@ fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         }
         (Some(name), None) => {
             let all = stash_get(&s.doc()?.wb, SCRIPTS_NAME);
-            all.get(name).and_then(Json::as_array).cloned().ok_or_else(|| bad("automate.runScript", format!("no script named {name:?} in this workbook (automate.allScripts lists them)")))?
+            all.get(name)
+                .and_then(Json::as_array)
+                .cloned()
+                .ok_or_else(|| bad("automate.runScript", format!("no script named {name:?} in this workbook (automate.allScripts lists them)")))?
         }
         (None, Some(path)) => {
             // a script file is read whole into memory: one over this process's budget is refused in the script's own words (the
@@ -1091,7 +1117,8 @@ fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         }
         // a step that fails stops the script and says which step it was; the call is undone whole (a command that fails half-way
         // leaves the workbook as it was), so nothing of the script stays
-        s.execute(id, st["params"].clone()).map_err(|e| bad("automate.runScript", format!("step {} ({id}) failed: {e} — nothing of the script was kept", n + skipped + 1)))?;
+        s.execute(id, st["params"].clone())
+            .map_err(|e| bad("automate.runScript", format!("step {} ({id}) failed: {e} — nothing of the script was kept", n + skipped + 1)))?;
         n += 1;
     }
     let mut out = json!({"ran": n});

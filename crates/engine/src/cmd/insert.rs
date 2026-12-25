@@ -147,7 +147,15 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
         cmd!("shape.setText", "Edit Text Box", [], None, "{id: textBox id, text: string}", has_doc, shape_set_text),
         cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape, id}", has_doc, delete_object),
-        cmd!("object.move", "Move Object", [], None, "{kind: chart|image|shape, id, at?: \"C3\", dx?, dy?, width?: 1 to 10,000 points (a chart 20 to 10,000), height?: 0 to 10,000 (a chart 20 to 10,000), lockAspect?: bool (an image: default true — one side follows the other; both given, the width wins)}", has_doc, move_object),
+        cmd!(
+            "object.move",
+            "Move Object",
+            [],
+            None,
+            "{kind: chart|image|shape, id, at?: \"C3\", dx?, dy?, width?: 1 to 10,000 points (a chart 20 to 10,000), height?: 0 to 10,000 (a chart 20 to 10,000), lockAspect?: bool (an image: default true — one side follows the other; both given, the width wins)}",
+            has_doc,
+            move_object
+        ),
         cmd!(
             "object.setAnchorMode",
             "Object Properties",
@@ -238,6 +246,13 @@ fn block(s: &Session, p: &Json) -> Result<RangeRef> {
 fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
     let r = block(s, p)?;
     let sheet = target_sheet(s, p)?;
+    // WHIQ (point 133): a header row alone is a table of two rows, the header and an empty data row, as Excel's Insert Table makes
+    // it (a table of only its header row, written so, is a workbook Excel will not open)
+    let r = if r.height() == 1 && bool_param(p, "header") == Some(true) && r.end.row + 1 < MAX_ROWS {
+        RangeRef::new(r.start, CellRef::new(r.end.row + 1, r.end.col))
+    } else {
+        r
+    };
     let d = s.doc()?;
     if d.wb.sheet(sheet).is_some_and(|sh| sh.tables.iter().any(|t| t.range.intersects(&r))) {
         return Err(EngineError::Other("A table can't overlap another table.".into()));
@@ -322,7 +337,11 @@ fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             if n.len() > gridcraft_functions::MAX_TEXT && n.encode_utf16().count() > gridcraft_functions::MAX_TEXT {
                 return Err(bad(
                     "insert.table",
-                    format!("the header of column {} would be {} characters with the number that tells it from an equal one; an Excel cell holds at most 32,767 — shorten the header", c - r.start.col + 1, n.encode_utf16().count()),
+                    format!(
+                        "the header of column {} would be {} characters with the number that tells it from an equal one; an Excel cell holds at most 32,767 — shorten the header",
+                        c - r.start.col + 1,
+                        n.encode_utf16().count()
+                    ),
                 ));
             }
             // Headers are text.
@@ -739,9 +758,8 @@ pub fn series_from_block(sh: &Sheet, b: &ChartBlock, by_rows: bool) -> Vec<Serie
     let (Some(&r0), Some(&c0)) = (b.rows.first(), b.cols.first()) else { return Vec::new() };
     let is_text = |c: CellRef| sh.value(c).is_text() || sh.value(c).is_empty();
     let (h, w) = (b.rows.len(), b.cols.len());
-    let header_row = h > 1
-        && b.cols.iter().any(|&c| sh.value(CellRef::new(r0, c)).is_text())
-        && b.cols.iter().skip(1).all(|&c| is_text(CellRef::new(r0, c)));
+    let header_row =
+        h > 1 && b.cols.iter().any(|&c| sh.value(CellRef::new(r0, c)).is_text()) && b.cols.iter().skip(1).all(|&c| is_text(CellRef::new(r0, c)));
     // A blank top-left cell above a header row marks the first column as the category labels even
     // when it holds numbers (years, X values), the usual spreadsheet convention, so it isn't
     // plotted as a series of its own (#287).
@@ -1045,7 +1063,10 @@ fn series_source(cmd: &str, key: &str, v: &str) -> Result<String> {
     let f = v.trim().trim_start_matches('=').trim();
     match gridcraft_formula::parse(f) {
         Ok(e) if ok(&e) => Ok(f.to_string()),
-        _ => Err(bad(cmd, format!("a series' `{key}` is a range like \"Sheet1!$B$2:$B$9\" (or a defined name, or an array like {{1,2,3}}); got `{v}`"))),
+        _ => Err(bad(
+            cmd,
+            format!("a series' `{key}` is a range like \"Sheet1!$B$2:$B$9\" (or a defined name, or an array like {{1,2,3}}); got `{v}`"),
+        )),
     }
 }
 
@@ -1079,7 +1100,14 @@ fn apply_series_spec(se: &mut Series, sp: &Json, cmd: &str) -> Result<()> {
         se.name = Some(match v.trim().strip_prefix('=') {
             Some(f) => match gridcraft_formula::parse(f.trim()) {
                 Ok(gridcraft_formula::Expr::Ref(_)) => f.trim().to_string(),
-                _ => return Err(bad(cmd, format!("a series `name` starting with \"=\" is a cell, like \"=Sheet1!$B$1\" (got `{v}`); for text send it without the \"=\""))),
+                _ => {
+                    return Err(bad(
+                        cmd,
+                        format!(
+                            "a series `name` starting with \"=\" is a cell, like \"=Sheet1!$B$1\" (got `{v}`); for text send it without the \"=\""
+                        ),
+                    ));
+                }
             },
             None => format!("\"{}\"", v.replace('"', "\"\"")),
         });
@@ -1097,7 +1125,11 @@ fn scatter_series_format(c: &mut Chart, i: usize, adding: bool, p: &Json, theme:
     const CMD: &str = "chart.setSeries";
     let asked = ["line", "markers", "lineWidth", "line_width"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
     if !matches!(c.kind, ChartKind::Scatter | ChartKind::ScatterLines) {
-        return if asked { Err(bad(CMD, "`line`, `markers` and `lineWidth` are a scatter series' format: this chart is not a scatter")) } else { Ok(()) };
+        return if asked {
+            Err(bad(CMD, "`line`, `markers` and `lineWidth` are a scatter series' format: this chart is not a scatter"))
+        } else {
+            Ok(())
+        };
     }
     let (line0, markers0) = c.series.first().map_or((None, None), |f| (f.line, f.markers));
     let Some(se) = c.series.get_mut(i) else { return Ok(()) };
@@ -1392,7 +1424,13 @@ fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     // side given, the other follows (a width alone used to leave the height at the picture's own, stretching it); both given
     // while locked, the width wins and the answer says the height asked for was not used.
     let ratio = if h > 0 { w as f32 / h as f32 } else { 1.0 };
-    let (pw, ph, note) = picture_size(f64_param(p, "width").map(|v| v as f32), f64_param(p, "height").map(|v| v as f32), (w as f32 * scale, h as f32 * scale), ratio, bool_param(p, "lockAspect").unwrap_or(true));
+    let (pw, ph, note) = picture_size(
+        f64_param(p, "width").map(|v| v as f32),
+        f64_param(p, "height").map(|v| v as f32),
+        (w as f32 * scale, h as f32 * scale),
+        ratio,
+        bool_param(p, "lockAspect").unwrap_or(true),
+    );
     let img = Image {
         id,
         anchor: Anchor {
@@ -1454,7 +1492,13 @@ fn picture_size(w: Option<f32>, h: Option<f32>, own: (f32, f32), ratio: f32, loc
 // decode into an unbounded allocation.
 fn validate_cell_picture(data: &[u8]) -> Result<&'static str> {
     if data.len() > 16 * 1024 * 1024 {
-        return Err(bad("insert.picture", format!("a picture placed in a cell is at most 16 MiB, and this one is {}: place it over the cells (placement: overCells), or make it smaller", crate::pressure::mb(data.len() as u64))));
+        return Err(bad(
+            "insert.picture",
+            format!(
+                "a picture placed in a cell is at most 16 MiB, and this one is {}: place it over the cells (placement: overCells), or make it smaller",
+                crate::pressure::mb(data.len() as u64)
+            ),
+        ));
     }
     let format = image::guess_format(data).map_err(|_| bad("insert.picture", "choose a valid PNG or JPEG picture"))?;
     let mime = match format {
@@ -1466,7 +1510,12 @@ fn validate_cell_picture(data: &[u8]) -> Result<&'static str> {
         .into_dimensions()
         .map_err(|_| bad("insert.picture", "invalid image dimensions"))?;
     if width == 0 || height == 0 || width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > 16_000_000 {
-        return Err(bad("insert.picture", format!("a picture placed in a cell is at most 8,192 pixels a side and 16 million pixels, and this one is {width} x {height}: place it over the cells (placement: overCells), or make it smaller")));
+        return Err(bad(
+            "insert.picture",
+            format!(
+                "a picture placed in a cell is at most 8,192 pixels a side and 16 million pixels, and this one is {width} x {height}: place it over the cells (placement: overCells), or make it smaller"
+            ),
+        ));
     }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
@@ -1491,8 +1540,11 @@ fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let id = d.wb.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
-    let fill =
-        super::format::color_param(any_param(p, "fill")).unwrap_or(if kind == ShapeKind::TextBox { Color::rgb(255, 255, 255) } else { Color::Theme(4, 0) });
+    let fill = super::format::color_param(any_param(p, "fill")).unwrap_or(if kind == ShapeKind::TextBox {
+        Color::rgb(255, 255, 255)
+    } else {
+        Color::Theme(4, 0)
+    });
     let line = super::format::color_param(any_param(p, "line")).unwrap_or(if kind == ShapeKind::TextBox {
         Color::rgb(0x80, 0x80, 0x80)
     } else {
@@ -1526,8 +1578,10 @@ fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
 const SHAPE_TEXT_MAX_CHARS: usize = gridcraft_functions::MAX_TEXT;
 
 fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
-    let id =
-        any_param(p, "id").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok()).ok_or_else(|| bad("shape.setText", "`id` must be a text box id"))?;
+    let id = any_param(p, "id")
+        .and_then(Json::as_u64)
+        .and_then(|id| u32::try_from(id).ok())
+        .ok_or_else(|| bad("shape.setText", "`id` must be a text box id"))?;
     let text = str_param(p, "text").ok_or_else(|| bad("shape.setText", "`text` must be a string"))?;
     if text.encode_utf16().count() > SHAPE_TEXT_MAX_CHARS {
         return Err(bad("shape.setText", "`text` is longer than 32,767 characters"));
@@ -1610,7 +1664,12 @@ fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
             let ratio = if a.height > 0.0 { a.width / a.height } else { 1.0 };
             let (nw, nh, note) = picture_size(w, h, (a.width, a.height), ratio, bool_param(p, "lockAspect").unwrap_or(true));
             if !(1.0..=10000.0).contains(&nw) || !(0.0..=10000.0).contains(&nh) {
-                return Err(bad("object", format!("keeping the picture's ratio makes it {nw:.0} x {nh:.0} points: a size runs from 1 to 10,000; give both sizes, or lockAspect: false")));
+                return Err(bad(
+                    "object",
+                    format!(
+                        "keeping the picture's ratio makes it {nw:.0} x {nh:.0} points: a size runs from 1 to 10,000; give both sizes, or lockAspect: false"
+                    ),
+                ));
             }
             a.width = nw;
             a.height = nh;

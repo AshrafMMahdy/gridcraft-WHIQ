@@ -234,7 +234,8 @@ fn base_definitions() -> Vec<Value> {
                 json!({"path": string("File path"), "password": string("The password of a password-protected workbook (xlsx, xlsm, xls)")}),
                 &["path"],
             ),
-            SET,
+            // WHIQ (point 144): opening a workbook to read it changes no file — a reader, as an Office fork's open is
+            READ,
         ),
         tool(
             "save_workbook",

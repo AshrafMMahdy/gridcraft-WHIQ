@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{
-    AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, Formula, LineInfo, Orientation, Sheet, SparklineKind, Style, Table,
-    TotalsFn, Validation, ValidationKind, Workbook, default_icon_thresholds, icon_count,
+    AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, Formula, LineInfo, Orientation, Sheet,
+    SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind, Workbook, default_icon_thresholds, icon_count,
 };
 
 use crate::IoError;
@@ -379,7 +379,8 @@ fn write_sheet_with(wb: &Workbook, si: usize, selected: bool, out: &mut Out, sin
                 cell = legacy_cell.as_ref();
             }
             // the table a formula cell sits in, for its structured references (item 63 review)
-            let table = cell.and_then(|x| x.formula.as_ref()).and_then(|_| sheet.tables.iter().find(|t| t.range.contains(*c))).map(|t| t.name.as_str());
+            let table =
+                cell.and_then(|x| x.formula.as_ref()).and_then(|_| sheet.tables.iter().find(|t| t.range.contains(*c))).map(|t| t.name.as_str());
             write_cell(&mut s, *c, cell, sheet.cell_pictures.get(c), ov, ex, array.as_ref(), &sid, out, table);
         }
         s.push_str("</row>");
@@ -460,12 +461,17 @@ fn write_sheet_with(wb: &Workbook, si: usize, selected: bool, out: &mut Out, sin
         let x14 = match x14_cf_rule_xml(cf, &sheet.name, priority, out) {
             Some(rule) => Some(rule),
             None => {
-                let _ = write!(s, "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>", sqref(&cf.ranges), cf_rule_xml(cf, priority, out));
+                let _ =
+                    write!(s, "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>", sqref(&cf.ranges), cf_rule_xml(cf, priority, out));
                 solid_bar_x14(cf, priority)
             }
         };
         if let Some(rule) = x14 {
-            let _ = write!(x14_cf, "<x14:conditionalFormatting xmlns:xm=\"{XM_NS}\">{rule}<xm:sqref>{}</xm:sqref></x14:conditionalFormatting>", sqref(&cf.ranges));
+            let _ = write!(
+                x14_cf,
+                "<x14:conditionalFormatting xmlns:xm=\"{XM_NS}\">{rule}<xm:sqref>{}</xm:sqref></x14:conditionalFormatting>",
+                sqref(&cf.ranges)
+            );
         }
     }
     let vals: Vec<&Validation> = sheet.validations.iter().filter(|v| !v.ranges.is_empty()).collect();
@@ -1110,7 +1116,15 @@ fn validation_xml(v: &Validation) -> String {
     }
     let _ = write!(s, " sqref=\"{}\">", sqref(&v.ranges));
     if !v.f1.is_empty() {
-        let _ = write!(s, "<formula1>{}</formula1>", validation_formula(&v.f1));
+        // WHIQ (point 133): a list's source typed without `=` is a list of items, which Excel stores quoted (its Data Validation
+        // dialog quotes what is typed so): written bare, Excel read it as a formula and would not open the workbook
+        let f1 = v.f1.trim();
+        let f1 = if v.kind == ValidationKind::List && !f1.starts_with('=') && !f1.starts_with('"') {
+            format!("\"{}\"", f1.replace('"', "\"\""))
+        } else {
+            v.f1.clone()
+        };
+        let _ = write!(s, "<formula1>{}</formula1>", validation_formula(&f1));
     }
     if let Some(f2) = v.f2.as_ref().filter(|f| !f.is_empty()) {
         let _ = write!(s, "<formula2>{}</formula2>", validation_formula(f2));
@@ -1203,8 +1217,14 @@ fn carried_filter(t: &Table, af: Option<&AutoFilter>) -> Option<Table> {
 }
 
 fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> String {
-    let mut s =
-        format!("{XML_DECL}<table xmlns=\"{NS_MAIN}\" id=\"{id}\" name=\"{0}\" displayName=\"{0}\" ref=\"{1}\"", esc_attr(name), t.range.a1());
+    // WHIQ (point 133): a table with its header row and no data row (every data row deleted) is written with one empty data row,
+    // as Excel keeps it: a table of its header row alone is a workbook Excel will not open
+    let range = if t.header_row && !t.totals_row && t.range.height() == 1 && t.range.end.row + 1 < gridcraft_core::MAX_ROWS {
+        RangeRef::new(t.range.start, CellRef::new(t.range.end.row + 1, t.range.end.col))
+    } else {
+        t.range
+    };
+    let mut s = format!("{XML_DECL}<table xmlns=\"{NS_MAIN}\" id=\"{id}\" name=\"{0}\" displayName=\"{0}\" ref=\"{1}\"", esc_attr(name), range.a1());
     if !t.header_row {
         s.push_str(" headerRowCount=\"0\"");
     }
@@ -1221,8 +1241,8 @@ fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> 
     }
     s.push('>');
     if t.header_row && t.filter_button {
-        let end_row = if t.totals_row { t.range.end.row.saturating_sub(1).max(t.range.start.row) } else { t.range.end.row };
-        let r = RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col));
+        let end_row = if t.totals_row { range.end.row.saturating_sub(1).max(range.start.row) } else { range.end.row };
+        let r = RangeRef::new(range.start, CellRef::new(end_row, range.end.col));
         s.push_str(&autofilter_xml(r, &t.filter, out));
     }
     let _ = write!(s, "<tableColumns count=\"{}\">", cols.len());

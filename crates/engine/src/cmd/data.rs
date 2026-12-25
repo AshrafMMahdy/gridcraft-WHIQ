@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Data Validation…",
             ["Data", "Data Tools"],
             None,
-            "{range?, type: any|whole|decimal|list|date|time|textLength|custom, operator?: between|notBetween|equal|notEqual|greater|less|greaterOrEqual|lessOrEqual, formula1, formula2?, ignoreBlank?, dropdown?, inputTitle?, inputMessage?, errorStyle?: stop|warning|information, errorTitle?, errorMessage?, clear?: bool}",
+            "{range?, type: any|whole|decimal|list|date|time|textLength|custom, operator?: between|notBetween|equal|notEqual|greater|less|greaterOrEqual|lessOrEqual, formula1 (a list: its items `a,b,c`, or `=$E$1:$E$9` / `=Name` for a range, as Excel's Source box), formula2?, ignoreBlank?, dropdown?, inputTitle?, inputMessage?, errorStyle?: stop|warning|information, errorTitle?, errorMessage?, clear?: bool}",
             has_doc,
             validation
         ),
@@ -248,7 +248,11 @@ fn do_sort(s: &mut Session, r: RangeRef, header: bool, keys: Vec<SortKey>, by_co
     };
     // WHIQ (item 76): the rows are held while sorted — bounded by the memory budget, said in words (it was "range too large" past
     // 20,000,000 cells)
-    crate::pressure::cells_fit_or(body.count(), &format!("sorting {}", body.a1()), "sort the rows that hold data (the sheet's used range), or sort in parts")?;
+    crate::pressure::cells_fit_or(
+        body.count(),
+        &format!("sorting {}", body.a1()),
+        "sort the rows that hold data (the sheet's used range), or sort in parts",
+    )?;
     let sheet = s.doc()?.wb.active_sheet;
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(Json::Null) };
@@ -963,7 +967,12 @@ fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         ranges: ranges.clone(),
         kind,
         op: op_param(str_param(p, "operator")),
-        f1: str_param(p, "formula1").unwrap_or("").trim_start_matches('=').to_string(),
+        // WHIQ (point 133): a list's source keeps its `=` as Excel's Source box does — `=$E$1:$E$2` is a range, `a,b,c` the items
+        // (stripped, the two were one form and a range was saved as items, or items saved bare as a formula Excel would not open)
+        f1: match (kind, str_param(p, "formula1").unwrap_or("")) {
+            (ValidationKind::List, f) => f.trim().to_string(),
+            (_, f) => f.trim_start_matches('=').to_string(),
+        },
         f2: str_param(p, "formula2").map(|f| f.trim_start_matches('=').to_string()),
         allow_blank: bool_param(p, "ignoreBlank").unwrap_or(true),
         in_cell_dropdown: bool_param(p, "dropdown").unwrap_or(true),
@@ -990,10 +999,9 @@ fn validation(s: &mut Session, p: &Json) -> Result<Json> {
 /// List entries of a list validation (literal or from a range).
 pub fn list_items(wb: &Workbook, sheet: usize, dv: &Validation) -> Vec<String> {
     let f = dv.f1.trim();
-    if f.starts_with('"')
-        || (!f.contains('!')
-            && gridcraft_formula::parse(f).map(|e| !matches!(e, gridcraft_formula::Expr::Ref(_) | gridcraft_formula::Expr::Name(_))).unwrap_or(true))
-    {
+    // WHIQ (point 133): as Excel reads the Source box — a range or a formula starts with `=`; anything else is the list's items
+    // (`A1:A3` typed without `=` is one item, as in Excel), the way the file is written
+    if !f.starts_with('=') {
         return f.trim_matches('"').split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
     }
     let at = dv.ranges.first().map(|r| r.start).unwrap_or_default();
@@ -1187,7 +1195,10 @@ fn detail(s: &mut Session, p: &Json, hide: bool) -> Result<Json> {
     // (item 26: a level outside the outline's 1 to 8 is refused; it was read as 8)
     let want = match any_param(p, "level").and_then(Json::as_u64) {
         Some(l) if l < 1 || l > outline::MAX_LEVEL as u64 => {
-            return Err(bad(if hide { "data.hideDetail" } else { "data.showDetail" }, format!("`level` is from 1 to {} (got {l})", outline::MAX_LEVEL)));
+            return Err(bad(
+                if hide { "data.hideDetail" } else { "data.showDetail" },
+                format!("`level` is from 1 to {} (got {l})", outline::MAX_LEVEL),
+            ));
         }
         l => l.map(|l| l as u8),
     };

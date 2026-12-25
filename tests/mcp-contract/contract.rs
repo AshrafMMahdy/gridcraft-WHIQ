@@ -800,7 +800,7 @@ fn annotations() {
         );
         assert!(t["inputSchema"]["properties"]["caller"].is_object(), "every tool takes caller: {}", t["name"]);
     }
-    for r in ["read_range", "inspect", "server_status", "job_status", "list_commands", "export_markdown"] {
+    for r in ["read_range", "inspect", "server_status", "job_status", "list_commands", "export_markdown", "open"] {
         assert_eq!(get(r)["readOnlyHint"], true, "{r}");
         assert_eq!(get(r)["destructiveHint"], false, "{r}");
     }

@@ -284,6 +284,63 @@ mod tests {
         assert_eq!(sh.value(gridcraft_core::CellRef::new(0, 2)), Value::from("5"));
     }
 
+    /// WHIQ (point 133): a table made over its header row alone is two rows, the header and one empty data row, as Excel's Insert
+    /// Table makes it; deleting every data row of a table leaves one empty data row, as in Excel. A workbook with a table of only its
+    /// header row does not open in Excel.
+    #[test]
+    fn a_table_always_has_a_data_row() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["date", "status"]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B1", "header": true})).unwrap();
+        let range = |s: &mut Session| s.doc().unwrap().wb.sheet(0).unwrap().tables[0].range;
+        assert_eq!(range(&mut s), gridcraft_core::RangeRef::parse("A1:B2").unwrap());
+        s.execute("range.setValues", json!({"range": "A2", "values": [["d1", "ok"], ["d2", "ok"]]})).unwrap();
+        let r = range(&mut s);
+        let rows = format!("A2:B{}", r.end.row + 1);
+        s.execute("cell.select", json!({"range": rows})).ok();
+        let _ = s.execute("home.deleteRows", json!({"range": rows}));
+        // the saved file: the table's ref has a data row whatever the deletion left
+        let dir = std::env::temp_dir().join(format!("gc-table-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.xlsx");
+        s.execute("file.saveAs", json!({"path": file.to_string_lossy()})).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("xl/tables/table1.xml").unwrap(), &mut xml).unwrap();
+        assert!(xml.contains("ref=\"A1:B2\""), "{xml}");
+    }
+
+    /// WHIQ (point 133): a list validation's items typed without `=` are saved quoted, as Excel's Data Validation dialog stores
+    /// them (bare, Excel reads them as a formula and will not open the workbook); a range source keeps its formula; both read back.
+    #[test]
+    fn a_typed_list_is_saved_quoted() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("data.validation", json!({"range": "B2:B9", "type": "list", "formula1": "draft,complete,non-working"})).unwrap();
+        s.execute("range.setValues", json!({"range": "E1", "values": [["a"], ["b"]]})).unwrap();
+        s.execute("data.validation", json!({"range": "C2:C9", "type": "list", "formula1": "=$E$1:$E$2"})).unwrap();
+        let dir = std::env::temp_dir().join(format!("gc-dv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("v.xlsx");
+        s.execute("file.saveAs", json!({"path": file.to_string_lossy()})).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut xml).unwrap();
+        assert!(xml.contains("<formula1>\"draft,complete,non-working\"</formula1>"), "{xml}");
+        assert!(xml.contains("<formula1>$E$1:$E$2</formula1>"), "{xml}");
+        let mut t = Session::new();
+        t.execute("file.open", json!({"path": file.to_string_lossy()})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = t.doc().unwrap();
+        let items: Vec<Vec<String>> = d.wb.sheet(0).unwrap().validations.iter().map(|v| crate::cmd::data::list_items(&d.wb, 0, v)).collect();
+        assert!(items.contains(&vec!["draft".to_string(), "complete".to_string(), "non-working".to_string()]), "{items:?}");
+        assert!(items.contains(&vec!["a".to_string(), "b".to_string()]), "{items:?}");
+    }
+
     #[test]
     fn go_to_a_table_selects_its_data() {
         let mut s = Session::new();

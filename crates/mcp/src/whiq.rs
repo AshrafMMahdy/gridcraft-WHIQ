@@ -563,11 +563,10 @@ fn more_definitions() -> Vec<Value> {
 
 /// The authoring and in-place editing tools.
 fn editing_definitions() -> Vec<Value> {
-    vec![
-        tool(
-            "close_workbook",
-            "Close workbook",
-            "Close an open workbook (by its `document` handle, default the active one) to free its memory. A workbook with \
+    vec![tool(
+        "close_workbook",
+        "Close workbook",
+        "Close an open workbook (by its `document` handle, default the active one) to free its memory. A workbook with \
              unsaved changes stays open unless `discard: true`. The other open workbooks are untouched.",
         obj(json!({"discard": boolean("Close even with unsaved changes (they are lost). Default false")}), &[]),
         crate::tools::OVERWRITE,
@@ -634,7 +633,8 @@ pub(crate) fn roundtrip_value(path: &str, opened: Option<std::sync::Arc<gridcraf
         {
             let f = std::fs::File::create(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
             let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
-            gridcraft_engine::xlsx::write_xlsx_into_with(&wb, kind, &mut w, gridcraft_engine::io::XLSX_FUNCTIONS).map_err(|e| format!("{path}: {e}"))?;
+            gridcraft_engine::xlsx::write_xlsx_into_with(&wb, kind, &mut w, gridcraft_engine::io::XLSX_FUNCTIONS)
+                .map_err(|e| format!("{path}: {e}"))?;
             std::io::Write::flush(&mut w).map_err(|e| e.to_string())?;
         }
         let before = gridcraft_engine::io::open_for_read(path).map_err(|e| e.to_string())?;
@@ -741,10 +741,7 @@ fn named_sheet(op: &Value) -> Option<String> {
     if let Some(s) = o.get("sheet").and_then(Value::as_str) {
         return Some(s.to_string());
     }
-    CELL_KEYS
-        .iter()
-        .find_map(|k| o.get(*k).and_then(Value::as_str))
-        .and_then(|r| r.rsplit_once('!').map(|(sh, _)| sh.trim_matches('\'').to_string()))
+    CELL_KEYS.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).and_then(|r| r.rsplit_once('!').map(|(sh, _)| sh.trim_matches('\'').to_string()))
 }
 
 pub(crate) fn with_sheet(b: &mut dyn Backend, a: &Args, f: impl FnOnce(&mut dyn Backend) -> Result<Value, String>) -> Result<Value, String> {
@@ -901,6 +898,12 @@ pub fn all_definitions() -> Vec<Value> {
     defs
 }
 
+/// A read-only tool whose long answer pages by size (`continue_from`): not read_range (it pages by range) nor open_workbook (a reader
+/// since point 144, but calling it again opens the file again: its answer is cut by structure as any other's).
+fn pages_by_size(read_only: bool, name: &str) -> bool {
+    read_only && !matches!(name, "read_range" | "open_workbook")
+}
+
 /// Adds `caller` and `async` to every tool, `overwrite` to the ones that write files, and
 /// `offset`/`limit` to the list tools.
 pub fn with_globals(mut tools: Vec<Value>) -> Vec<Value> {
@@ -918,7 +921,7 @@ pub fn with_globals(mut tools: Vec<Value>) -> Vec<Value> {
             // tool's long answer is cut by structure and saved whole to a file (answer_cap): it takes no continue_from, as calling it
             // again would repeat its changes.
             // (read_range pages by range: its answer names the next range to read)
-            if read_only && name != "read_range" {
+            if pages_by_size(read_only, &name) {
                 props.entry("continue_from").or_insert(int("Resume an answer cut by size"));
             }
             // (item 29.8) a command that changes nothing pages as the read tools it replaced did (list_comments, list_functions…)
@@ -1122,7 +1125,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
                 .get("continue_from")
                 .and_then(Value::as_u64)
                 // (read_range pages by range and takes no continue_from: it is not read here either)
-                .filter(|_| read_only && name != "read_range" && !def["inputSchema"]["properties"]["offset"].is_object())
+                .filter(|_| pages_by_size(read_only, name) && !def["inputSchema"]["properties"]["offset"].is_object())
                 .unwrap_or(0);
             // WHIQ: a preview's HTML and a read's Markdown are paged by their tools (window,
             // max_bytes), not cut by the result trim; they also come as their own content block.
@@ -1137,7 +1140,7 @@ pub fn run_tool(b: &mut dyn Backend, st: &mut CallState, name: &str, args: &Valu
             // a picture is its own content block, not part of the JSON the rule measures (item 26: it was replaced by "ask for a
             // smaller part" when the trim counted it)
             let image = v.as_object_mut().and_then(|o| o.remove("__image"));
-            let mut v = if read_only {
+            let mut v = if read_only && name != "open_workbook" {
                 // (a page that still does not fit — no list to page, or one item larger than the rule — is cut by structure, the
                 // whole answer in the write root: item 26 blind review, a get_cell of a long text was replaced by "too large")
                 let dir = b.roots().1;
@@ -1273,7 +1276,8 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
         "list_commands" => {
             // (item 64.3, owner 2026-12-10: one way in the five engines — query, offset, limit, continue_from; the engine's own command
             // list takes it as `search`)
-            let mut v = b.call("engine.commands", a.get("query").map_or(json!({}), |q| json!({"search": q}))).map_err(|e| classify(b, name, a, &e))?;
+            let mut v =
+                b.call("engine.commands", a.get("query").map_or(json!({}), |q| json!({"search": q}))).map_err(|e| classify(b, name, a, &e))?;
             crate::agent::with_extras(&mut v);
             // (item 29.8) the MCP's own command: several formats of a range in one step
             let q = a.get("query").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
@@ -1286,7 +1290,8 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
             }
             // WHIQ (ledger point 122, owner 2026-12-23): a query's matches this page leaves out are named by id, so no command sits
             // behind a page
-            let ids: Vec<Value> = if q.is_empty() { Vec::new() } else { v.as_array().into_iter().flatten().filter_map(|c| c.get("id").cloned()).collect() };
+            let ids: Vec<Value> =
+                if q.is_empty() { Vec::new() } else { v.as_array().into_iter().flatten().filter_map(|c| c.get("id").cloned()).collect() };
             let mut out = paged(v, a);
             let (from, shown) = (out["offset"].as_u64().unwrap_or(0) as usize, out["items"].as_array().map_or(0, Vec::len));
             let not_shown: Vec<Value> =

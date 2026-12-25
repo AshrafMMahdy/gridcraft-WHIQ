@@ -3462,6 +3462,29 @@ fn whiq_pictures_keep_their_aspect_ratio_unless_unlocked() {
 }
 
 #[test]
+fn a_long_recorded_script_opens_again() {
+    // WHIQ (point 136): a script over 255 characters is saved as pieces joined by `&` (a file's text constant holds 255 at most);
+    // after save and open it is listed and runs, as the short one does
+    let dir = std::env::temp_dir().join(format!("gc-longscript-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("macro.xlsm");
+    let mut s = s();
+    let row: Vec<serde_json::Value> =
+        (1..=30).map(|i| json!({"command": "cell.set", "params": {"cell": format!("A{i}"), "input": format!("row \"{i}\"")}})).collect();
+    s.execute("automate.newScript", json!({"name": "FillRow", "commands": row})).unwrap();
+    s.execute("automate.newScript", json!({"name": "Tiny", "commands": [{"command": "cell.set", "params": {"cell": "C1", "input": 1}}]})).unwrap();
+    s.execute("file.saveAs", json!({"path": file.to_str().unwrap()})).unwrap();
+    let mut t = Session::new();
+    t.execute("file.open", json!({"path": file.to_str().unwrap()})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let listed = t.execute("automate.allScripts", json!({})).unwrap();
+    assert!(listed.as_array().unwrap().iter().any(|x| x["name"] == "FillRow" && x["steps"] == 30), "{listed}");
+    assert!(listed.as_array().unwrap().iter().any(|x| x["name"] == "Tiny"), "{listed}");
+    t.execute("automate.runScript", json!({"name": "FillRow"})).unwrap();
+    assert_eq!(v(&t, "A30"), Value::from("row \"30\""));
+}
+
+#[test]
 fn a_script_runs_from_a_file_and_is_not_kept_in_the_workbook() {
     // WHIQ (item 65): Run Script from a script file (Excel's Automate runs a script kept outside the workbook).
     let dir = std::env::temp_dir().join(format!("gc-script-{}", std::process::id()));
