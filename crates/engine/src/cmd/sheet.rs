@@ -376,6 +376,13 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
         check_lines_protection(s, p, axis, at, count, false)?;
     }
     let sheet = target_sheet(s, p)?;
+    // The tables that hold data rows now: one the delete empties keeps an empty data row (below)
+    let had_data: Vec<String> = s
+        .doc()?
+        .wb
+        .sheet(sheet)
+        .map(|sh| sh.tables.iter().filter(|t| t.range.height() > u32::from(t.header_row) + u32::from(t.totals_row)).map(|t| t.name.clone()).collect())
+        .unwrap_or_default();
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
@@ -396,11 +403,52 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
             }
             rewrite(&mut cx.wb, &name, &Edit::Delete { axis, at, count });
         }
+        if axis == Axis::Rows {
+            for t in &had_data {
+                keep_a_data_row(cx, sheet, &name, t)?;
+            }
+        }
         cx.structural = true;
         Ok(Json::Null)
     })?;
     cancel_copy_mode(s);
     Ok(out)
+}
+
+/// WHIQ (point 133, review): a table always keeps a data row, as Excel's does (a table of only its header row, or its header and
+/// total rows, is a workbook Excel will not open). Rows deleted that held all of a table's data leave it one empty row under its
+/// header — Excel's insert row: the next row when it is free in the table's columns (`insertRowShift` false), else the cells
+/// there are shifted down to make room (`insertRowShift` true); a shift that would cut through another table inserts a whole row.
+fn keep_a_data_row(cx: &mut Ctx, sheet: usize, sheet_name: &str, table: &str) -> Result<()> {
+    let Some(t) = cx.wb.sheet(sheet).and_then(|sh| sh.tables.iter().find(|t| t.name == table)) else { return Ok(()) };
+    if !t.header_row || t.range.height() > 1 + u32::from(t.totals_row) || t.range.start.row + 1 >= MAX_ROWS {
+        return Ok(());
+    }
+    let (row, c0, c1, totals) = (t.range.start.row + 1, t.range.start.col, t.range.end.col, t.totals_row);
+    let slot = RangeRef::new(CellRef::new(row, c0), CellRef::new(row, c1));
+    let free = {
+        let sh = cx.wb.sheet(sheet).expect("the sheet");
+        !totals && slot.iter().all(|c| sh.value(c).is_empty()) && !sh.tables.iter().any(|o| o.name != table && o.range.intersects(&slot))
+    };
+    if !free {
+        let e = Edit::InsertCells { axis: Axis::Rows, range: slot };
+        let sh = cx.sheet_mut(sheet)?;
+        if check_table_shift(sh, &e).is_ok() {
+            sh.cells.shift_rows_in_cols(c0, c1, row, 1);
+            shift_cell_features(sh, &e);
+            rewrite(&mut cx.wb, sheet_name, &e);
+        } else {
+            sh.cells.shift_rows(row, 1);
+            shift_sheet_features(sh, Axis::Rows, row, 1, true);
+            rewrite(&mut cx.wb, sheet_name, &Edit::Insert { axis: Axis::Rows, at: row, count: 1 });
+        }
+    }
+    if let Some(t) = cx.sheet_mut(sheet)?.tables.iter_mut().find(|t| t.name == table)
+        && t.range.height() == 1 + u32::from(t.totals_row)
+    {
+        t.range = RangeRef::new(t.range.start, CellRef::new(t.range.end.row + 1, t.range.end.col));
+    }
+    Ok(())
 }
 
 /// Reorders a contiguous block of whole columns without replacing the destination columns.

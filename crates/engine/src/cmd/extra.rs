@@ -712,23 +712,36 @@ fn stash_get(wb: &Workbook, key: &str) -> Json {
 }
 
 /// WHIQ (point 136): the stored text, one quoted constant or — read back from a file — the pieces the writer joined with `&`
-/// (`("…"&"…")`, a file's text constant holding at most 255 characters), so a recorded script of any length opens again.
+/// (`("…"&"…")`, a file's text constant holding at most 255 characters), so a recorded script of any length opens again. Read
+/// here, not with the formula parser: the parser refuses a formula over its 8,192-character limit, and a store that did not read
+/// back would be overwritten empty by the next save (review of point 136).
 fn stash_text(formula: &str) -> Option<String> {
-    fn join(e: &gridcraft_formula::Expr, out: &mut String) -> bool {
-        use gridcraft_formula::{BinOp, Expr};
-        match e {
-            Expr::Text(t) => {
-                out.push_str(t);
-                true
+    let body = formula.trim_start();
+    let mut it = body.strip_prefix('=').unwrap_or(body).chars().peekable();
+    let (mut out, mut depth, mut want_text) = (String::new(), 0usize, true);
+    while let Some(c) = it.next() {
+        match c {
+            c if c.is_whitespace() => {}
+            '(' if want_text => depth += 1,
+            ')' if !want_text && depth > 0 => depth -= 1,
+            '&' if !want_text => want_text = true,
+            '"' if want_text => {
+                loop {
+                    match it.next()? {
+                        '"' if it.peek() == Some(&'"') => {
+                            it.next();
+                            out.push('"');
+                        }
+                        '"' => break,
+                        ch => out.push(ch),
+                    }
+                }
+                want_text = false;
             }
-            Expr::Paren(x) => join(x, out),
-            Expr::Binary(BinOp::Concat, x, y) => join(x, out) && join(y, out),
-            _ => false,
+            _ => return None,
         }
     }
-    let e = gridcraft_formula::parse(formula.trim_start_matches('=')).ok()?;
-    let mut out = String::new();
-    join(&e, &mut out).then_some(out)
+    (!want_text && depth == 0).then_some(out)
 }
 
 /// Like `stash_get`, for the name-keyed lists (views, scripts): a stored value that is not a JSON object is treated as empty.

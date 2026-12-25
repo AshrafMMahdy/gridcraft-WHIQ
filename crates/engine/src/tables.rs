@@ -293,14 +293,38 @@ mod tests {
         s.new_workbook();
         s.execute("range.setValues", json!({"range": "A1", "values": [["date", "status"]]})).unwrap();
         s.execute("insert.table", json!({"range": "A1:B1", "header": true})).unwrap();
-        let range = |s: &mut Session| s.doc().unwrap().wb.sheet(0).unwrap().tables[0].range;
-        assert_eq!(range(&mut s), gridcraft_core::RangeRef::parse("A1:B2").unwrap());
-        s.execute("range.setValues", json!({"range": "A2", "values": [["d1", "ok"], ["d2", "ok"]]})).unwrap();
-        let r = range(&mut s);
-        let rows = format!("A2:B{}", r.end.row + 1);
-        s.execute("cell.select", json!({"range": rows})).ok();
-        let _ = s.execute("home.deleteRows", json!({"range": rows}));
-        // the saved file: the table's ref has a data row whatever the deletion left
+        let range = |s: &mut Session, i: usize| s.doc().unwrap().wb.sheet(0).unwrap().tables[i].range.a1();
+        let v = |s: &Session, a: &str| s.doc().unwrap().wb.sheet(0).unwrap().value(gridcraft_core::CellRef::parse(a).unwrap()).clone();
+        assert_eq!(range(&mut s, 0), "A1:B2");
+        // its data rows deleted with the sheet rows: one empty data row stays, the next row being free
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["date", "status"], ["d1", "ok"], ["d2", "ok"]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+        s.execute("home.deleteRows", json!({"rows": "2:3"})).unwrap();
+        assert_eq!(range(&mut s, 0), "A1:B2");
+        assert!(v(&s, "A2").is_empty());
+        // the row under it taken: the cells there are shifted down to make room (Excel's insertRowShift), a formula follows them
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["date", "status"], ["d1", "ok"], ["d2", "ok"], ["next", ""]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+        s.execute("range.setValues", json!({"range": "D1", "values": [["=A4"]]})).unwrap();
+        s.execute("home.deleteRows", json!({"rows": "2:3"})).unwrap();
+        assert_eq!(range(&mut s, 0), "A1:B2");
+        assert!(v(&s, "A2").is_empty());
+        assert_eq!(v(&s, "A3"), Value::from("next"));
+        assert_eq!(v(&s, "D1"), Value::from("next"));
+        // a total row: the empty data row goes between the header and the totals
+        s.execute("range.setValues", json!({"range": "F1", "values": [["n"], [1], [2]]})).unwrap();
+        s.execute("insert.table", json!({"range": "F1:F3", "header": true})).unwrap();
+        let t2 = s.doc().unwrap().wb.sheet(0).unwrap().tables[1].name.clone();
+        s.execute("table.totalRow", json!({"table": t2, "on": true})).unwrap();
+        let totals = s.doc().unwrap().wb.sheet(0).unwrap().tables[1].totals_row;
+        let before = range(&mut s, 1);
+        s.execute("home.deleteRows", json!({"rows": "2:3"})).unwrap();
+        let after = range(&mut s, 1);
+        assert!(totals);
+        assert_eq!((before.as_str(), after.as_str()), ("F1:F4", "F1:F3"));
+        // the saved file: the table's ref has its data row
         let dir = std::env::temp_dir().join(format!("gc-table-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("t.xlsx");
@@ -322,6 +346,12 @@ mod tests {
         s.execute("data.validation", json!({"range": "B2:B9", "type": "list", "formula1": "draft,complete,non-working"})).unwrap();
         s.execute("range.setValues", json!({"range": "E1", "values": [["a"], ["b"]]})).unwrap();
         s.execute("data.validation", json!({"range": "C2:C9", "type": "list", "formula1": "=$E$1:$E$2"})).unwrap();
+        // a typed list over Excel's 255 characters: refused in words, nothing changed
+        let long = (0..60).map(|i| format!("item{i}")).collect::<Vec<_>>().join(",");
+        let n = s.doc().unwrap().wb.sheet(0).unwrap().validations.len();
+        let e = s.execute("data.validation", json!({"range": "D2:D9", "type": "list", "formula1": long})).unwrap_err().to_string();
+        assert!(e.contains("at most 255 characters") && e.contains("give their range"), "{e}");
+        assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().validations.len(), n);
         let dir = std::env::temp_dir().join(format!("gc-dv-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("v.xlsx");

@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Data Validation…",
             ["Data", "Data Tools"],
             None,
-            "{range?, type: any|whole|decimal|list|date|time|textLength|custom, operator?: between|notBetween|equal|notEqual|greater|less|greaterOrEqual|lessOrEqual, formula1 (a list: its items `a,b,c`, or `=$E$1:$E$9` / `=Name` for a range, as Excel's Source box), formula2?, ignoreBlank?, dropdown?, inputTitle?, inputMessage?, errorStyle?: stop|warning|information, errorTitle?, errorMessage?, clear?: bool}",
+            "{range?, type: any|whole|decimal|list|date|time|textLength|custom, operator?: between|notBetween|equal|notEqual|greater|less|greaterOrEqual|lessOrEqual, formula1 (a list: its items `a,b,c` — at most 255 characters, Excel's limit for a typed list — or `=$E$1:$E$9` / `=Name` for a range, as Excel's Source box), formula2?, ignoreBlank?, dropdown?, inputTitle?, inputMessage?, errorStyle?: stop|warning|information, errorTitle?, errorMessage?, clear?: bool}",
             has_doc,
             validation
         ),
@@ -963,6 +963,20 @@ fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         "custom" => ValidationKind::Custom,
         _ => ValidationKind::Any,
     };
+    // WHIQ (point 133, review): Excel's Source box holds a typed list of at most 255 characters, and a file with a longer one is
+    // a workbook Excel will not open — refused before anything changes, with the way that holds any number of items
+    if let (ValidationKind::List, f) = (kind, str_param(p, "formula1").unwrap_or("").trim())
+        && !f.starts_with('=')
+        && f.chars().count() > 255
+    {
+        return Err(bad(
+            "data.validation",
+            format!(
+                "a typed list holds at most 255 characters in Excel and this one has {} — nothing was changed: put the items in cells and give their range (formula1: \"=$E$1:$E$40\"), or a name that refers to them",
+                f.chars().count()
+            ),
+        ));
+    }
     let dv = Validation {
         ranges: ranges.clone(),
         kind,

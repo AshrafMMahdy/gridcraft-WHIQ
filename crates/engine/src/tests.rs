@@ -3469,8 +3469,9 @@ fn a_long_recorded_script_opens_again() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("macro.xlsm");
     let mut s = s();
+    // 300 steps: some 24,000 characters, past the formula parser's 8,192 (the store is read without it)
     let row: Vec<serde_json::Value> =
-        (1..=30).map(|i| json!({"command": "cell.set", "params": {"cell": format!("A{i}"), "input": format!("row \"{i}\"")}})).collect();
+        (1..=300).map(|i| json!({"command": "cell.set", "params": {"cell": format!("A{i}"), "input": format!("row \"{i}\"")}})).collect();
     s.execute("automate.newScript", json!({"name": "FillRow", "commands": row})).unwrap();
     s.execute("automate.newScript", json!({"name": "Tiny", "commands": [{"command": "cell.set", "params": {"cell": "C1", "input": 1}}]})).unwrap();
     s.execute("file.saveAs", json!({"path": file.to_str().unwrap()})).unwrap();
@@ -3478,10 +3479,10 @@ fn a_long_recorded_script_opens_again() {
     t.execute("file.open", json!({"path": file.to_str().unwrap()})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let listed = t.execute("automate.allScripts", json!({})).unwrap();
-    assert!(listed.as_array().unwrap().iter().any(|x| x["name"] == "FillRow" && x["steps"] == 30), "{listed}");
+    assert!(listed.as_array().unwrap().iter().any(|x| x["name"] == "FillRow" && x["steps"] == 300), "{listed}");
     assert!(listed.as_array().unwrap().iter().any(|x| x["name"] == "Tiny"), "{listed}");
     t.execute("automate.runScript", json!({"name": "FillRow"})).unwrap();
-    assert_eq!(v(&t, "A30"), Value::from("row \"30\""));
+    assert_eq!(v(&t, "A300"), Value::from("row \"300\""));
 }
 
 #[test]
