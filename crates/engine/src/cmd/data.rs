@@ -939,6 +939,11 @@ pub(super) fn remove_validation_cells(validations: &mut Vec<Validation>, cuts: &
     validations.retain(|d| !d.ranges.is_empty());
 }
 
+// AGREED LIMIT (owner, 2026-11-28, item 26 rule 6 "necessary limits - agreed"): 255 UTF-16 units — the longest typed list of a list
+// validation (Excel's Source box; data.validation refuses a longer one in words and its parameters say it) — why: Excel will not open
+// a file with a longer one — necessary because it is the file format's limit.
+const MAX_TYPED_LIST: usize = 255;
+
 fn validation(s: &mut Session, p: &Json) -> Result<Json> {
     let ranges = target_ranges(s, p)?;
     let sheet = target_sheet(s, p)?;
@@ -963,17 +968,16 @@ fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         "custom" => ValidationKind::Custom,
         _ => ValidationKind::Any,
     };
-    // WHIQ (point 133, review): Excel's Source box holds a typed list of at most 255 characters, and a file with a longer one is
-    // a workbook Excel will not open — refused before anything changes, with the way that holds any number of items
+    // WHIQ (point 133, review): refused before anything changes, with the way that holds any number of items
     if let (ValidationKind::List, f) = (kind, str_param(p, "formula1").unwrap_or("").trim())
         && !f.starts_with('=')
-        && f.chars().count() > 255
+        && f.encode_utf16().count() > MAX_TYPED_LIST
     {
         return Err(bad(
             "data.validation",
             format!(
-                "a typed list holds at most 255 characters in Excel and this one has {} — nothing was changed: put the items in cells and give their range (formula1: \"=$E$1:$E$40\"), or a name that refers to them",
-                f.chars().count()
+                "a typed list holds at most {MAX_TYPED_LIST} characters in Excel and this one has {} — nothing was changed: put the items in cells and give their range (formula1: \"=$E$1:$E$40\"), or a name that refers to them",
+                f.encode_utf16().count()
             ),
         ));
     }

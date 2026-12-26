@@ -352,6 +352,9 @@ mod tests {
         let e = s.execute("data.validation", json!({"range": "D2:D9", "type": "list", "formula1": long})).unwrap_err().to_string();
         assert!(e.contains("at most 255 characters") && e.contains("give their range"), "{e}");
         assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().validations.len(), n);
+        // counted as Excel counts, in UTF-16 units: 130 characters outside the basic plane are 260
+        let wide = "\u{1F3D7}".repeat(130);
+        assert!(s.execute("data.validation", json!({"range": "D2:D9", "type": "list", "formula1": wide})).is_err());
         let dir = std::env::temp_dir().join(format!("gc-dv-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("v.xlsx");
