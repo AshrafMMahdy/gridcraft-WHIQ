@@ -9,6 +9,7 @@ description = "GridCraft engine: sessions, commands, history, clipboard, fill, s
 workspace = true
 
 [dependencies]
+ooxml-check = { git = "https://github.com/AshrafMMahdy/deckcraft-WHIQ", rev = "8ad9ef731403db713fc082ce0ea1cff141273a12" }
 gridcraft-core = { workspace = true }
 gridcraft-numfmt = { workspace = true }
 gridcraft-formula = { workspace = true }

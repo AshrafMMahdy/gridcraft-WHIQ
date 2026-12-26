@@ -1299,6 +1299,12 @@ fn dispatch(b: &mut dyn Backend, st: &mut CallState, name: &str, a: &Args, warni
             if !not_shown.is_empty() {
                 out["not_shown"] = Value::Array(not_shown);
             }
+            // WHIQ (point 157): a search that finds no command names the way out
+            if !q.is_empty() && out["total"].as_u64() == Some(0) {
+                out["note"] = json!(format!(
+                    "no command matches \"{q}\": search other words, or edit the file's XML with xml.read and xml.write (for what no command does)"
+                ));
+            }
             Ok(out)
         }
         "execute_command" => execute_command(b, a, warnings),

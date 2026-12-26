@@ -41,6 +41,7 @@ mod write;
 mod xls;
 mod xlsb;
 mod xml;
+pub use xml::MAX_DEPTH as XML_MAX_DEPTH;
 
 #[cfg(test)]
 mod tests;

@@ -114,7 +114,7 @@ pub fn to_internal(name: &str, args: &Value) -> String {
 
 /// (item 29.8) The commands that only read: the ones the read-only tools they replaced ran (get_cell, evaluate_formula,
 /// list_functions, find, list_comments). The platform lets a planning chat and its read-only advisor run them.
-pub const READ_COMMANDS: &[&str] = &["cell.get", "formulas.evaluate", "formulas.functions", "edit.find", "review.listComments"];
+pub const READ_COMMANDS: &[&str] = &["cell.get", "formulas.evaluate", "formulas.functions", "edit.find", "review.listComments", "xml.read"];
 
 /// (item 29.8) `_meta["whiq/reads_when"]`: the values of an argument with which a call only reads (every value at the path one of
 /// them).
@@ -222,7 +222,8 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
          says their params). E.g. {\"command\": \"home.insertRows\", \"params\": {\"rows\": \"Data!5:7\"}}, {\"command\": \"format.range\", \
          \"params\": {\"range\": \"A1:D1\", \"bold\": true, \"fillColor\": \"#DDEBF7\"}}, {\"command\": \"data.sort\", \"params\": {\"range\": \
          \"A1:D50\", \"keys\": [\"C desc\"]}}. A parameter the command does not read is refused. Opening, creating, saving and closing \
-         are the tools new / open / save / close.",
+         are the tools new / open / save / close. For an edit no command makes, xml.read and xml.write edit the file's XML directly \
+         (checked as Excel reads it, all or nothing, one undo step) — a command first.",
     ),
     ("new", "Create a new workbook and make it active: blank, or a built-in sample (\"budget\", \"sales\", \"grades\")."),
     (

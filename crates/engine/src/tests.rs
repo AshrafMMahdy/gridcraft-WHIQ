@@ -4178,3 +4178,54 @@ fn a_picture_past_the_drawing_bounds_is_said() {
     let n = r["not_drawn"].as_array().map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect::<Vec<_>>()).unwrap_or_default();
     assert!(n.iter().any(|x| x.contains("10000 x 10000 pixels") && x.contains("60 million")), "{r}");
 }
+
+/// WHIQ (point 157): the XML way out in GridCraft — a cell written by XML is the model's value and the workbook recalculates; one undo
+/// step; refusals (a web formula, out of Excel's order, a stale revision, what GridCraft would not keep) change nothing; a sheet's
+/// part, a row and a table are read by name; the workbook GridCraft saves passes the schema check itself.
+#[test]
+fn xml_read_and_write_cover_what_no_command_does() {
+    use serde_json::json;
+    let mut s = Session::new();
+    s.run("file.new", json!({})).unwrap();
+    s.run("cell.set", json!({"cell": "A1", "value": "5"})).unwrap();
+    s.run("cell.set", json!({"cell": "B1", "value": "=A1*2"})).unwrap();
+    let parts = s.run("xml.read", json!({})).unwrap();
+    assert!(parts["parts"].as_array().unwrap().iter().any(|p| p["part"] == "xl/worksheets/sheet1.xml"), "{parts}");
+    let a1 = s.run("xml.read", json!({"targets": [{"cell": "A1"}]})).unwrap()["targets"][0].clone();
+    assert_eq!(a1["xml"], r#"<c r="A1"><v>5</v></c>"#);
+    let b1 = |s: &mut Session| s.run("cell.get", json!({"cell": "B1"})).unwrap()["value"].clone();
+    s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": a1["revision"], "xml": r#"<c r="A1"><v>42</v></c>"#}]})).unwrap();
+    assert_eq!(b1(&mut s), json!(84.0), "recalculated");
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(b1(&mut s), json!(10.0), "undo takes it back");
+    s.run("edit.redo", json!({})).unwrap();
+    // refused in words, nothing changed
+    let before = s.active().unwrap().wb.clone();
+    let rev = |s: &mut Session| s.run("xml.read", json!({"targets": [{"cell": "A1"}]})).unwrap()["targets"][0]["revision"].clone();
+    let e = s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": a1["revision"], "xml": "<c r=\"A1\"><v>1</v></c>"}]})).unwrap_err();
+    assert!(e.contains("has changed since it was read"), "{e}");
+    let r = rev(&mut s);
+    let web = r#"<c r="A1"><f>WEBSERVICE("https://example.com")</f><v>0</v></c>"#;
+    let e = s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": r, "xml": web}]})).unwrap_err();
+    assert!(e.contains("the formula function WEBSERVICE") && e.contains("data.fromTextCsv"), "{e}");
+    let order = r#"<c r="A1"><v>1</v><f>1+0</f></c>"#;
+    let e = s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": r, "xml": order}]})).unwrap_err();
+    assert!(e.contains("`x:f` is not allowed here (after `x:v`)"), "{e}");
+    let inline = r#"<c r="A1" t="inlineStr"><is><t>Hi</t></is></c>"#;
+    let e = s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": r, "xml": inline}]})).unwrap_err();
+    assert!(e.contains("GridCraft would not keep what was written") && e.contains("t=\"s\""), "{e}");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().wb), "nothing changed");
+    // a sheet's part and a row by name
+    let sheet = s.run("xml.read", json!({"targets": [{"sheet": "Sheet1"}, {"row": 1}]})).unwrap();
+    assert!(sheet["targets"][0]["xml"].as_str().unwrap().contains("<sheetData>"), "{sheet}");
+    assert_eq!(sheet["targets"][1]["path"], "/x:worksheet/x:sheetData/x:row");
+    // the workbook GridCraft saves passes the schema check itself
+    let bytes = crate::io::save_bytes_as(&s.active().unwrap().wb, "Book.xlsx", crate::io::FileKind::Xlsx).unwrap();
+    let pkg = ooxml_check::Package::from_zip(&bytes).unwrap();
+    let sc = ooxml_check::schema::schema();
+    for (part, ct) in ooxml_check::parts(&pkg) {
+        let Some(ty) = ct.as_deref().and_then(|c| sc.root_of(c)) else { continue };
+        let root = ooxml_check::dom::parse(&pkg.text(&part).unwrap(), &[]).unwrap();
+        assert_eq!(ooxml_check::validate::part(sc, &root, ty), vec![], "{part}");
+    }
+}
