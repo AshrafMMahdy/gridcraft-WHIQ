@@ -290,8 +290,9 @@ fn write(s: &mut Session, p: &Json) -> Result<Json> {
 /// (each step by its type and its place among the owner's relationships of that type). A part written from the
 /// model takes a new name; its place is the same.
 fn counterpart(a: &Package, b: &Package, part: &str) -> Option<String> {
-    fn chain(a: &Package, owner: &str, part: &str, depth: usize) -> Option<Vec<(String, usize)>> {
-        if depth > 8 {
+    // each part is walked once: relationships can point back at a part already on the way
+    fn chain(a: &Package, owner: &str, part: &str, seen: &mut std::collections::HashSet<String>) -> Option<Vec<(String, usize)>> {
+        if !seen.insert(owner.to_string()) {
             return None;
         }
         let rels: Vec<_> = a.rels(owner).into_iter().filter(|r| !r.external).collect();
@@ -301,14 +302,14 @@ fn counterpart(a: &Package, b: &Package, part: &str) -> Option<String> {
             if t == part {
                 return Some(vec![(r.ty.clone(), nth)]);
             }
-            if let Some(mut rest) = chain(a, &t, part, depth + 1) {
+            if let Some(mut rest) = chain(a, &t, part, seen) {
                 rest.insert(0, (r.ty.clone(), nth));
                 return Some(rest);
             }
         }
         None
     }
-    let steps = chain(a, "", part, 0)?;
+    let steps = chain(a, "", part, &mut std::collections::HashSet::new())?;
     let mut at = String::new();
     for (ty, nth) in steps {
         let r = b.rels(&at).into_iter().filter(|r| !r.external && r.ty == ty).nth(nth)?;
