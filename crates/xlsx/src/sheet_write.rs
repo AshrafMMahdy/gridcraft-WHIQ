@@ -1217,13 +1217,8 @@ fn carried_filter(t: &Table, af: Option<&AutoFilter>) -> Option<Table> {
 }
 
 fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> String {
-    // WHIQ (point 133): a table with its header row and no data row (every data row deleted) is written with one empty data row,
-    // as Excel keeps it: a table of its header row alone is a workbook Excel will not open
-    let range = if t.header_row && !t.totals_row && t.range.height() == 1 && t.range.end.row + 1 < gridcraft_core::MAX_ROWS {
-        RangeRef::new(t.range.start, CellRef::new(t.range.end.row + 1, t.range.end.col))
-    } else {
-        t.range
-    };
+    // (point 133: a table always holds a data row in the model — Insert Table, a row delete and the open give it one, and say so)
+    let range = t.range;
     let mut s = format!("{XML_DECL}<table xmlns=\"{NS_MAIN}\" id=\"{id}\" name=\"{0}\" displayName=\"{0}\" ref=\"{1}\"", esc_attr(name), range.a1());
     if !t.header_row {
         s.push_str(" headerRowCount=\"0\"");

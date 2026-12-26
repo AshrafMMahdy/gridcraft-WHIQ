@@ -292,7 +292,8 @@ mod tests {
         let mut s = Session::new();
         s.new_workbook();
         s.execute("range.setValues", json!({"range": "A1", "values": [["date", "status"]]})).unwrap();
-        s.execute("insert.table", json!({"range": "A1:B1", "header": true})).unwrap();
+        let made = s.execute("insert.table", json!({"range": "A1:B1", "header": true})).unwrap();
+        assert!(made["note"].as_str().is_some_and(|n| n.contains("A1:B1 is the header and row 2 an empty data row")), "{made}");
         let range = |s: &mut Session, i: usize| s.doc().unwrap().wb.sheet(0).unwrap().tables[i].range.a1();
         let v = |s: &Session, a: &str| s.doc().unwrap().wb.sheet(0).unwrap().value(gridcraft_core::CellRef::parse(a).unwrap()).clone();
         assert_eq!(range(&mut s, 0), "A1:B2");
@@ -300,15 +301,17 @@ mod tests {
         s.new_workbook();
         s.execute("range.setValues", json!({"range": "A1", "values": [["date", "status"], ["d1", "ok"], ["d2", "ok"]]})).unwrap();
         s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
-        s.execute("home.deleteRows", json!({"rows": "2:3"})).unwrap();
+        let said = s.execute("home.deleteRows", json!({"rows": "2:3"})).unwrap();
         assert_eq!(range(&mut s, 0), "A1:B2");
         assert!(v(&s, "A2").is_empty());
+        assert!(said["note"].as_str().is_some_and(|n| n.ends_with("kept one empty data row (A2:B2) under its header, as an Excel table always has one.")), "{said}");
         // the row under it taken: the cells there are shifted down to make room (Excel's insertRowShift), a formula follows them
         s.new_workbook();
         s.execute("range.setValues", json!({"range": "A1", "values": [["date", "status"], ["d1", "ok"], ["d2", "ok"], ["next", ""]]})).unwrap();
         s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
         s.execute("range.setValues", json!({"range": "D1", "values": [["=A4"]]})).unwrap();
-        s.execute("home.deleteRows", json!({"rows": "2:3"})).unwrap();
+        let moved = s.execute("home.deleteRows", json!({"rows": "2:3"})).unwrap();
+        assert!(moved["note"].as_str().is_some_and(|n| n.contains("the cells that were there moved down one row")), "{moved}");
         assert_eq!(range(&mut s, 0), "A1:B2");
         assert!(v(&s, "A2").is_empty());
         assert_eq!(v(&s, "A3"), Value::from("next"));
@@ -335,6 +338,35 @@ mod tests {
         let mut xml = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("xl/tables/table1.xml").unwrap(), &mut xml).unwrap();
         assert!(xml.contains("ref=\"A1:B2\""), "{xml}");
+    }
+
+    /// WHIQ (point 133, review): a table with only its header row, as another tool may write it, is read with one empty data row
+    /// when the row under it is free, and the open says so; when the row is taken it is left as read and the open says what to do.
+    #[test]
+    fn a_header_only_table_from_a_file_is_given_its_row_at_open() {
+        let dir = std::env::temp_dir().join(format!("gc-bare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (free, taken) = (dir.join("free.xlsx"), dir.join("taken.xlsx"));
+        for (file, below) in [(&free, ""), (&taken, "busy")] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("range.setValues", json!({"range": "A1", "values": [["date", "status"], ["d1", "ok"], [below, ""]]})).unwrap();
+            s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+            s.execute("range.setValues", json!({"range": "A2", "values": [[below, ""]]})).unwrap();
+            // as another tool writes it: the table's ref over its header alone
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            std::sync::Arc::make_mut(&mut wb.sheets[0]).tables[0].range = gridcraft_core::RangeRef::parse("A1:B1").unwrap();
+            s.execute("file.saveAs", json!({"path": file.to_string_lossy()})).unwrap();
+        }
+        let mut s = Session::new();
+        let a = s.execute("file.open", json!({"path": free.to_string_lossy()})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables[0].range.a1(), "A1:B2");
+        assert!(a.to_string().contains("had only its header row, which Excel will not open: it is read with one empty data row (A2:B2)"), "{a}");
+        let mut t = Session::new();
+        let b = t.execute("file.open", json!({"path": taken.to_string_lossy()})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(t.doc().unwrap().wb.sheet(0).unwrap().tables[0].range.a1(), "A1:B1");
+        assert!(b.to_string().contains("the row under its header is taken: insert a row under the header"), "{b}");
     }
 
     /// WHIQ (point 133): a list validation's items typed without `=` are saved quoted, as Excel's Data Validation dialog stores

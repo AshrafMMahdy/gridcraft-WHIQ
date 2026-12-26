@@ -114,6 +114,40 @@ fn adopt_opened(
             "the workbook is large: its sheets stay on disk until used, and its formulas show the values the file stored (it was not recalculated at open); recalculate to compute them".to_string(),
         );
     }
+    // WHIQ (point 133, review): a table with no data row (only its header, or its header and totals) — written so by another tool; Excel
+    // will not open such a file — is read with one empty data row under its header when that row is free, and said; when the row is
+    // taken it is left as read, and said with the way to give it one
+    for sh in wb.sheets.iter_mut() {
+        let sheet_name = sh.name.clone();
+        let bare: Vec<(String, gridcraft_core::RangeRef, bool)> = sh
+            .tables
+            .iter()
+            .filter(|t| t.header_row && t.range.height() == 1 + u32::from(t.totals_row))
+            .map(|t| (t.name.clone(), t.range, t.totals_row))
+            .collect();
+        for (table, r, totals) in bare {
+            let row = r.start.row + 1;
+            if row >= gridcraft_core::MAX_ROWS {
+                continue;
+            }
+            let slot = gridcraft_core::RangeRef::new(gridcraft_core::CellRef::new(row, r.start.col), gridcraft_core::CellRef::new(row, r.end.col));
+            let free = !totals && slot.iter().all(|c| sh.value(c).is_empty()) && !sh.tables.iter().any(|o| o.name != table && o.range.intersects(&slot));
+            if free && let Some(t) = std::sync::Arc::make_mut(sh).tables.iter_mut().find(|t| t.name == table) {
+                t.range = gridcraft_core::RangeRef::new(r.start, gridcraft_core::CellRef::new(row, r.end.col));
+                warnings.push(format!(
+                    "table {table} on {} had only its header row, which Excel will not open: it is read with one empty data row ({}), as Excel keeps a table",
+                    sheet_name,
+                    slot.a1()
+                ));
+            } else {
+                warnings.push(format!(
+                    "table {table} on {} has no data row (only its header{}), which Excel will not open, and the row under its header is taken: insert a row under the header inside the table before saving it for Excel",
+                    sheet_name,
+                    if totals { " and total row" } else { "" }
+                ));
+            }
+        }
+    }
     // (item 78: the file's place, `name` — a relative path resolved in the read root, as file.open read it)
     let from_file = str_param(p, "path").is_some();
     wb.source_dir = from_file.then_some(name.as_str()).and_then(crate::io::source_dir);

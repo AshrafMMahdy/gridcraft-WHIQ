@@ -248,6 +248,7 @@ fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     // WHIQ (point 133): a header row alone is a table of two rows, the header and an empty data row, as Excel's Insert Table makes
     // it (a table of only its header row, written so, is a workbook Excel will not open)
+    let asked = r;
     let r = if r.height() == 1 && bool_param(p, "header") == Some(true) && r.end.row + 1 < MAX_ROWS {
         RangeRef::new(r.start, CellRef::new(r.end.row + 1, r.end.col))
     } else {
@@ -369,7 +370,11 @@ fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             connection_id: None,
         });
         cx.structural = true;
-        Ok(json!({"table": name, "range": r.a1()}))
+        let mut out = json!({"table": name, "range": r.a1()});
+        if r != asked {
+            out["note"] = json!(format!("A header row alone is a table of two rows, as Excel's Insert Table makes it: {} is the header and row {} an empty data row.", asked.a1(), r.end.row + 1));
+        }
+        Ok(out)
     })
 }
 

@@ -403,13 +403,15 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
             }
             rewrite(&mut cx.wb, &name, &Edit::Delete { axis, at, count });
         }
+        let mut notes = Vec::new();
         if axis == Axis::Rows {
             for t in &had_data {
-                keep_a_data_row(cx, sheet, &name, t)?;
+                notes.extend(keep_a_data_row(cx, sheet, &name, t)?);
             }
         }
         cx.structural = true;
-        Ok(Json::Null)
+        // what the delete did beyond the rows asked for is said (a table's kept row, the cells moved for it)
+        Ok(if notes.is_empty() { Json::Null } else { json!({"note": notes.join(" ")}) })
     })?;
     cancel_copy_mode(s);
     Ok(out)
@@ -419,10 +421,10 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
 /// total rows, is a workbook Excel will not open). Rows deleted that held all of a table's data leave it one empty row under its
 /// header — Excel's insert row: the next row when it is free in the table's columns (`insertRowShift` false), else the cells
 /// there are shifted down to make room (`insertRowShift` true); a shift that would cut through another table inserts a whole row.
-fn keep_a_data_row(cx: &mut Ctx, sheet: usize, sheet_name: &str, table: &str) -> Result<()> {
-    let Some(t) = cx.wb.sheet(sheet).and_then(|sh| sh.tables.iter().find(|t| t.name == table)) else { return Ok(()) };
+fn keep_a_data_row(cx: &mut Ctx, sheet: usize, sheet_name: &str, table: &str) -> Result<Option<String>> {
+    let Some(t) = cx.wb.sheet(sheet).and_then(|sh| sh.tables.iter().find(|t| t.name == table)) else { return Ok(None) };
     if !t.header_row || t.range.height() > 1 + u32::from(t.totals_row) || t.range.start.row + 1 >= MAX_ROWS {
-        return Ok(());
+        return Ok(None);
     }
     let (row, c0, c1, totals) = (t.range.start.row + 1, t.range.start.col, t.range.end.col, t.totals_row);
     let slot = RangeRef::new(CellRef::new(row, c0), CellRef::new(row, c1));
@@ -430,6 +432,8 @@ fn keep_a_data_row(cx: &mut Ctx, sheet: usize, sheet_name: &str, table: &str) ->
         let sh = cx.wb.sheet(sheet).expect("the sheet");
         !totals && slot.iter().all(|c| sh.value(c).is_empty()) && !sh.tables.iter().any(|o| o.name != table && o.range.intersects(&slot))
     };
+    let kept = format!("{table} kept one empty data row ({}) under its header, as an Excel table always has one", slot.a1());
+    let mut said = format!("{kept}.");
     if !free {
         let e = Edit::InsertCells { axis: Axis::Rows, range: slot };
         let sh = cx.sheet_mut(sheet)?;
@@ -437,10 +441,12 @@ fn keep_a_data_row(cx: &mut Ctx, sheet: usize, sheet_name: &str, table: &str) ->
             sh.cells.shift_rows_in_cols(c0, c1, row, 1);
             shift_cell_features(sh, &e);
             rewrite(&mut cx.wb, sheet_name, &e);
+            said = format!("{kept}; the cells that were there moved down one row to make room.");
         } else {
             sh.cells.shift_rows(row, 1);
             shift_sheet_features(sh, Axis::Rows, row, 1, true);
             rewrite(&mut cx.wb, sheet_name, &Edit::Insert { axis: Axis::Rows, at: row, count: 1 });
+            said = format!("{kept}; row {} was inserted to make room (moving only the table's columns would have cut through another table).", row + 1);
         }
     }
     if let Some(t) = cx.sheet_mut(sheet)?.tables.iter_mut().find(|t| t.name == table)
@@ -448,7 +454,7 @@ fn keep_a_data_row(cx: &mut Ctx, sheet: usize, sheet_name: &str, table: &str) ->
     {
         t.range = RangeRef::new(t.range.start, CellRef::new(t.range.end.row + 1, t.range.end.col));
     }
-    Ok(())
+    Ok(Some(said))
 }
 
 /// Reorders a contiguous block of whole columns without replacing the destination columns.
