@@ -38,15 +38,18 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn instead(k: Kind) -> Option<String> {
+pub(crate) fn instead(k: Kind) -> Option<String> {
     Some(
         match k {
             Kind::LinkedMedia => "a picture goes into the sheet with insert.picture",
             Kind::ExternalData => {
-                "a link to a web page or file is a click hyperlink (insert.hyperlink); data from outside is brought in as values (data.fromTextCsv, or paste the values)"
+                "a link to a web page or file is a click hyperlink (insert.link); data from outside is brought in as values (data.fromTextCsv, or paste the values)"
             }
             Kind::Object | Kind::Control | Kind::Code | Kind::ExternalTemplate | Kind::AddIn => {
                 "GridCraft has no command for it either: macros, controls, embedded objects and add-ins are not made by GridCraft"
+            }
+            Kind::Protection => {
+                "review.unprotectSheet {password} or review.protectWorkbook {on: false, password} lifts the protection; protect again after the write"
             }
         }
         .to_string(),
@@ -247,6 +250,13 @@ fn write(s: &mut Session, p: &Json) -> Result<Json> {
             ),
         ));
     }
+    let broken = ooxml_check::resaved(&pkg, &applied, &saved);
+    if !broken.is_empty() {
+        return Err(EngineError::Other(format!(
+            "{CMD}: GridCraft's own save of what was written breaks Excel's schema ({}): a fault of GridCraft's writer (platform_fault); nothing was changed",
+            broken.join("; ")
+        )));
+    }
     let collateral = ooxml_check::differing(&pkg, &saved, &applied.changed);
     if !collateral.is_empty() {
         return Err(EngineError::Other(format!(
@@ -256,8 +266,8 @@ fn write(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     wb.source_dir.clone_from(&d.wb.source_dir);
-    let revisions: serde_json::Map<String, Json> =
-        applied.changed.iter().filter_map(|part| saved.data.get(part).map(|b| (part.clone(), Json::String(ooxml_check::revision(b))))).collect();
+    let mut notes = applied.notes.clone();
+    notes.extend(later_chart_commands(&applied, &wb, CMD)?);
     let written: Vec<Json> = writes.iter().map(|w| json!({"part": w.part, "path": w.path})).collect();
     // through the commit every edit takes: protection and the structure lock are checked, the workbook recalculated
     edit(s, move |cx| {
@@ -265,9 +275,85 @@ fn write(s: &mut Session, p: &Json) -> Result<Json> {
         cx.structural = true;
         Ok(())
     })?;
+    // the revisions the parts have now, after the recalculation (a formula's result is part of its cell)
+    let now = package(s, CMD)?;
+    let revisions: serde_json::Map<String, Json> =
+        applied.changed.iter().filter_map(|part| now.data.get(part).map(|b| (part.clone(), Json::String(ooxml_check::revision(b))))).collect();
     let mut out = json!({"written": written, "revisions": revisions});
-    if !applied.notes.is_empty() {
-        out["notes"] = json!(applied.notes);
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
     }
     Ok(out)
+}
+
+/// The part in `b` that stands where `part` stands in `a`: the same chain of relationships from the package's root
+/// (each step by its type and its place among the owner's relationships of that type). A part written from the
+/// model takes a new name; its place is the same.
+fn counterpart(a: &Package, b: &Package, part: &str) -> Option<String> {
+    fn chain(a: &Package, owner: &str, part: &str, depth: usize) -> Option<Vec<(String, usize)>> {
+        if depth > 8 {
+            return None;
+        }
+        let rels: Vec<_> = a.rels(owner).into_iter().filter(|r| !r.external).collect();
+        for r in &rels {
+            let t = Package::resolve(owner, &r.target);
+            let nth = rels.iter().filter(|x| x.ty == r.ty).position(|x| x.id == r.id)?;
+            if t == part {
+                return Some(vec![(r.ty.clone(), nth)]);
+            }
+            if let Some(mut rest) = chain(a, &t, part, depth + 1) {
+                rest.insert(0, (r.ty.clone(), nth));
+                return Some(rest);
+            }
+        }
+        None
+    }
+    let steps = chain(a, "", part, 0)?;
+    let mut at = String::new();
+    for (ty, nth) in steps {
+        let r = b.rels(&at).into_iter().filter(|r| !r.external && r.ty == ty).nth(nth)?;
+        at = Package::resolve(&at, &r.target);
+    }
+    Some(at)
+}
+
+/// A chart part written: GridCraft keeps its XML as written while no command changes the chart; a chart command
+/// writes the chart again from GridCraft's model. What that model does not hold of the write is said now.
+fn later_chart_commands(applied: &ooxml_check::Applied, wb: &gridcraft_model::Workbook, cmd: &str) -> Result<Vec<String>> {
+    let charts: Vec<String> = applied.changed.iter().filter(|p| applied.package.content_type(p).is_some_and(|c| c.contains("drawingml.chart"))).cloned().collect();
+    if charts.is_empty() {
+        return Ok(vec![]);
+    }
+    // the workbook as a chart command leaves it: every chart written from the model
+    let mut regen = wb.clone();
+    for sh in regen.sheets.iter_mut() {
+        let sh = std::sync::Arc::make_mut(sh);
+        if let Some(p) = sh.preserved.as_mut() {
+            std::sync::Arc::make_mut(p).charts.clear();
+        }
+    }
+    let bytes = crate::io::save_bytes_as(&regen, "Book.xlsx", crate::io::FileKind::Xlsx)
+        .map_err(|e| EngineError::Other(format!("{cmd}: the written workbook could not be saved again ({e}); nothing was changed (platform_fault)")))?;
+    let regen = Package::from_zip(&bytes).map_err(|e| EngineError::Other(format!("{cmd}: {e} (platform_fault)")))?;
+    let mut view = Package::default();
+    let mut landed = vec![];
+    for p in &charts {
+        let Some(text) = counterpart(&applied.package, &regen, p).and_then(|q| regen.text(&q)) else { continue };
+        view.set_text(p, &text);
+        landed.extend(
+            applied
+                .landed
+                .iter()
+                .filter(|l| matches!(l, ooxml_check::Landed::Part(x) | ooxml_check::Landed::Element { part: x, .. } | ooxml_check::Landed::Deleted { part: x, .. } if x == p))
+                .cloned(),
+        );
+    }
+    let only = ooxml_check::Applied { package: applied.package.clone(), landed, changed: charts, notes: vec![] };
+    Ok(match ooxml_check::kept(&only, &view) {
+        Ok(()) => vec![],
+        Err(lost) => vec![format!(
+            "the chart keeps this XML while no command changes it; a command that changes the chart (chart.*) writes it again from GridCraft's own model and drops what that model does not hold — {}. Run such commands first, or write this XML again after them",
+            lost.join("; ")
+        )],
+    })
 }

@@ -4211,10 +4211,11 @@ fn xml_read_and_write_cover_what_no_command_does() {
     let order = r#"<c r="A1"><v>1</v><f>1+0</f></c>"#;
     let e = s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": r, "xml": order}]})).unwrap_err();
     assert!(e.contains("`x:f` is not allowed here (after `x:v`)"), "{e}");
-    let inline = r#"<c r="A1" t="inlineStr"><is><t>Hi</t></is></c>"#;
-    let e = s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": r, "xml": inline}]})).unwrap_err();
-    assert!(e.contains("GridCraft would not keep what was written") && e.contains("t=\"s\""), "{e}");
     assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().wb), "nothing changed");
+    // a text cell written inline: GridCraft stores it as a shared string, the same text
+    let inline = r#"<c r="A1" t="inlineStr"><is><t>Hi</t></is></c>"#;
+    s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": r, "xml": inline}]})).unwrap();
+    assert_eq!(s.run("cell.get", json!({"cell": "A1"})).unwrap()["value"], json!("Hi"));
     // a sheet's part and a row by name
     let sheet = s.run("xml.read", json!({"targets": [{"sheet": "Sheet1"}, {"row": 1}]})).unwrap();
     assert!(sheet["targets"][0]["xml"].as_str().unwrap().contains("<sheetData>"), "{sheet}");
@@ -4227,5 +4228,72 @@ fn xml_read_and_write_cover_what_no_command_does() {
         let Some(ty) = ct.as_deref().and_then(|c| sc.root_of(c)) else { continue };
         let root = ooxml_check::dom::parse(&pkg.text(&part).unwrap(), &[]).unwrap();
         assert_eq!(ooxml_check::validate::part(sc, &root, ty), vec![], "{part}");
+    }
+}
+
+
+#[test]
+fn xml_write_review_cases_derived_values_revision_protection_and_formulas() {
+    use serde_json::json;
+    let mut s = Session::new();
+    s.run("file.new", json!({})).unwrap();
+    s.run("cell.set", json!({"cell": "A1", "value": "5"})).unwrap();
+    s.run("cell.set", json!({"cell": "B1", "value": "=A1*2"})).unwrap();
+    s.run("cell.set", json!({"cell": "A2", "value": "first"})).unwrap();
+    s.run("cell.set", json!({"cell": "A3", "value": "second"})).unwrap();
+    // the revision answered is the part's after the recalculation (B1 is now 84)
+    let a1 = s.run("xml.read", json!({"targets": [{"cell": "A1"}]})).unwrap()["targets"][0].clone();
+    let w = s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": a1["revision"], "xml": r#"<c r="A1"><v>42</v></c>"#}]})).unwrap();
+    let now = s.run("xml.read", json!({"targets": [{"cell": "A1"}]})).unwrap()["targets"][0]["revision"].clone();
+    assert_eq!(w["revisions"]["xl/worksheets/sheet1.xml"], now, "{w}");
+    // a text cell made a number while later cells use later shared strings: the strings are numbered afresh
+    let r = s.run("xml.write", json!({"targets": [{"cell": "A2", "revision": now, "xml": r#"<c r="A2"><v>7</v></c>"#}]}));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.run("cell.get", json!({"cell": "A3"})).unwrap()["value"], json!("second"));
+    // a new row past the used range: the used range is recomputed, no difference
+    let sh = s.run("xml.read", json!({"targets": [{"sheet": "Sheet1"}]})).unwrap()["targets"][0].clone();
+    let x = sh["xml"].as_str().unwrap().replace("</sheetData>", r#"<row r="9"><c r="D9"><v>1</v></c></row></sheetData>"#);
+    let r = s.run("xml.write", json!({"targets": [{"sheet": "Sheet1", "revision": sh["revision"], "xml": x}]}));
+    assert!(r.is_ok(), "{r:?}");
+    // a formula with no stored result: calculated
+    let d = s.run("xml.read", json!({"targets": [{"row": 9}]})).unwrap()["targets"][0].clone();
+    let r = s.run("xml.write", json!({"targets": [{"row": 9, "revision": d["revision"], "xml": r#"<row r="9"><c r="D9"><f>1+2</f></c></row>"#}]}));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.run("cell.get", json!({"cell": "D9"})).unwrap()["value"], json!(3.0));
+    // a web function in the spelling the file stores it: refused
+    let c = s.run("xml.read", json!({"targets": [{"cell": "A1"}]})).unwrap()["targets"][0].clone();
+    let e = s.run("xml.write", json!({"targets": [{"cell": "A1", "revision": c["revision"], "xml": r#"<c r="A1"><f>_xlfn.WEBSERVICE("https://example.com/a")</f><v>0</v></c>"#}]})).unwrap_err();
+    assert!(e.contains("WEBSERVICE") && e.contains("refused in an XML write"), "{e}");
+    // a protected sheet keeps its protection: writing the sheet without it is refused
+    s.run("review.protectSheet", json!({"password": "pa55"})).unwrap();
+    let sh = s.run("xml.read", json!({"targets": [{"sheet": "Sheet1"}]})).unwrap()["targets"][0].clone();
+    let x = sh["xml"].as_str().unwrap();
+    let at = x.find("<sheetProtection").expect("protected");
+    let end = at + x[at..].find("/>").unwrap() + 2;
+    let open = format!("{}{}", &x[..at], &x[end..]);
+    let e = s.run("xml.write", json!({"targets": [{"sheet": "Sheet1", "revision": sh["revision"], "xml": open}]})).unwrap_err();
+    assert!(e.contains("a protection in force") && e.contains("review.unprotectSheet"), "{e}");
+    assert!(s.run("cell.set", json!({"cell": "A1", "value": "1"})).is_err(), "still protected");
+    // a chart's XML: kept while no command changes the chart; what GridCraft's model does not hold is said
+    s.run("review.unprotectSheet", json!({"password": "pa55"})).unwrap();
+    s.run("cell.set", json!({"cell": "F1", "value": "x"})).unwrap();
+    s.run("cell.set", json!({"cell": "G1", "value": "1"})).unwrap();
+    s.run("cell.set", json!({"cell": "F2", "value": "y"})).unwrap();
+    s.run("cell.set", json!({"cell": "G2", "value": "2"})).unwrap();
+    s.run("insert.chart", json!({"range": "F1:G2", "type": "column"})).unwrap();
+    let c = s.run("xml.read", json!({"targets": [{"chart": 0}]})).unwrap()["targets"][0].clone();
+    let rounded = c["xml"].as_str().unwrap().replace(r#"<c:roundedCorners val="0"/>"#, r#"<c:roundedCorners val="1"/>"#);
+    assert_ne!(rounded, c["xml"].as_str().unwrap());
+    let w = s.run("xml.write", json!({"targets": [{"chart": 0, "revision": c["revision"], "xml": rounded}]})).unwrap();
+    assert!(w["notes"].to_string().contains("writes it again from GridCraft's own model") && w["notes"].to_string().contains("roundedCorners"), "{w}");
+    // every command a refusal names exists
+    use ooxml_check::Kind;
+    for k in [Kind::Object, Kind::Control, Kind::Code, Kind::LinkedMedia, Kind::ExternalData, Kind::ExternalTemplate, Kind::AddIn, Kind::Protection] {
+        let text = crate::cmd::xml::instead(k).unwrap_or_default();
+        for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).map(|w| w.trim_end_matches('.')) {
+            if w.contains('.') && w.starts_with(|c: char| c.is_ascii_lowercase()) {
+                assert!(crate::cmd::command_specs().iter().any(|c| c.id == w), "{k:?} names {w}");
+            }
+        }
     }
 }
