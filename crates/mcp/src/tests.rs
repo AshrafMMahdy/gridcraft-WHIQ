@@ -1373,17 +1373,41 @@ fn the_calls_that_only_read_are_declared_and_change_nothing() {
     structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["x", 2], ["y", 3]]}}));
     structured(&mut s, "execute", json!({"command": "review.newNote", "params": {"cell": "A1", "text": "n"}}));
     structured(&mut s, "save", json!({"path": tmp("reads.xlsx").to_str().unwrap()}));
-    for (cmd, params) in [
-        ("cell.get", json!({"cell": "B1"})),
-        ("formulas.evaluate", json!({"formula": "=B1+B2"})),
-        ("formulas.functions", json!({"search": "SUM"})),
-        ("edit.find", json!({"what": "y"})),
-        ("review.listComments", json!({})),
-    ] {
-        assert!(crate::agent::READ_COMMANDS.contains(&cmd));
-        let v = structured(&mut s, "execute", json!({"command": cmd, "params": params}));
+    // (point 162) a close reads unless it discards
+    assert_eq!(def("close")["_meta"]["whiq/writes_when"], json!(["discard"]));
+    assert!(def("execute")["_meta"].get("whiq/writes_when").is_none());
+    structured(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C1", "input": "=B1+B2"}}));
+    structured(&mut s, "execute", json!({"command": "formulas.defineName", "params": {"name": "Total", "refersTo": "=Sheet1!$C$1"}}));
+    structured(&mut s, "save", json!({"path": tmp("reads.xlsx").to_str().unwrap()}));
+    // every declared reading command, run as an agent runs it: none touches the workbook (documents_touched is how the server says
+    // it did); most run on this workbook (pivot and slicer reads need a PivotTable, the checks a word or an input)
+    let params = |cmd: &str| -> Value {
+        match cmd {
+            "cell.get" => json!({"cell": "B1"}),
+            "formulas.evaluate" => json!({"formula": "=B1+B2"}),
+            "formulas.evaluateFormula" => json!({"cell": "C1"}),
+            "formulas.functions" => json!({"search": "SUM"}),
+            "edit.find" => json!({"what": "y"}),
+            "review.thesaurus" => json!({"word": "total"}),
+            "data.validate" => json!({"cell": "A1", "input": "z"}),
+            "selection.set" => json!({"range": "A1:B2"}),
+            "selection.move" => json!({"dr": 1, "dc": 0}),
+            "edit.goToSpecial" => json!({"kind": "constants"}),
+            _ => json!({}),
+        }
+    };
+    let mut failed = Vec::new();
+    for cmd in crate::agent::READ_COMMANDS {
+        let r = call(&mut s, "execute", json!({"command": cmd, "params": params(cmd)}));
+        let v = &r["structuredContent"];
         assert!(v.get("documents_touched").is_none(), "{cmd} changed the workbook: {v}");
+        if r["isError"] == true {
+            failed.push(format!("{cmd}: {v}"));
+        }
     }
+    assert!(failed.len() <= 4, "{failed:#?}");
+    let st = structured(&mut s, "server_status", json!({}));
+    assert!(!st.to_string().contains("\"dirty\":true"), "the workbook reads as changed: {st}");
     let _ = std::fs::remove_file(tmp("reads.xlsx"));
 }
 

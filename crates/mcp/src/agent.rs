@@ -112,9 +112,21 @@ pub fn to_internal(name: &str, args: &Value) -> String {
     }
 }
 
-/// (item 29.8) The commands that only read: the ones the read-only tools they replaced ran (get_cell, evaluate_formula,
-/// list_functions, find, list_comments). The platform lets a planning chat and its read-only advisor run them.
-pub const READ_COMMANDS: &[&str] = &["cell.get", "formulas.evaluate", "formulas.functions", "edit.find", "review.listComments", "xml.read"];
+/// (item 29.8, point 162) The commands that only read: they change neither the workbook nor a file — the reads (cells, sheets,
+/// finds, lists, inspections, checks) and the moves of the selection, as Excel's own are. The platform lets a planning chat and its
+/// read-only advisor run them. Not the moves to another sheet (sheet.activate, edit.goTo to another sheet's cell): the active sheet
+/// is the workbook's, saved with it.
+pub const READ_COMMANDS: &[&str] = &[
+    // reads
+    "cell.get", "sheet.read", "sheet.markdown", "file.previewHtml", "document.inspect", "selection.stats", "history.list", "app.commands",
+    "formulas.evaluate", "formulas.evaluateFormula", "formulas.functions", "formulas.recentlyUsed", "formulas.nameManager",
+    "formulas.errorChecking", "edit.find", "review.listComments", "review.workbookStatistics", "review.checkAccessibility",
+    "review.spelling", "review.thesaurus", "data.validate", "insert.chartRecommendations", "pivot.list", "pivot.fields",
+    "pivot.fieldList", "slicer.list", "xml.read",
+    // moves of the selection on the active sheet
+    "selection.set", "selection.move", "selection.next", "selection.currentRegion", "selection.row", "selection.column",
+    "edit.selectAll", "edit.goToSpecial", "edit.copy",
+];
 
 /// (item 29.8) `_meta["whiq/reads_when"]`: the values of an argument with which a call only reads (every value at the path one of
 /// them).
@@ -122,6 +134,16 @@ fn reads_when(name: &str) -> Option<Value> {
     match name {
         "execute" => Some(json!({"command": READ_COMMANDS})),
         "batch" => Some(json!({"commands[].command": READ_COMMANDS})),
+        _ => None,
+    }
+}
+
+/// (point 162) `_meta["whiq/writes_when"]`: the arguments that, set, make a call of a tool that otherwise only reads change something.
+/// A close without `discard` loses nothing (a workbook with unsaved changes stays open, refused), as closing a workbook in Excel that
+/// was only read; `discard: true` drops the unsaved changes.
+fn writes_when(name: &str) -> Option<Value> {
+    match name {
+        "close" => Some(json!(["discard"])),
         _ => None,
     }
 }
@@ -149,6 +171,9 @@ pub fn public_definitions(has_ui: bool) -> Vec<Value> {
                 // (item 29.8) the calls that only read, for the platform's Plan mode and its read-only advisor
                 if let Some(rw) = reads_when(name) {
                     meta.insert("whiq/reads_when".into(), rw);
+                }
+                if let Some(ww) = writes_when(name) {
+                    meta.insert("whiq/writes_when".into(), ww);
                 }
                 if meta.is_empty() {
                     if let Some(m) = d.as_object_mut() {
