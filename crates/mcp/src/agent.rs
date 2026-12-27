@@ -114,8 +114,8 @@ pub fn to_internal(name: &str, args: &Value) -> String {
 
 /// (item 29.8, point 162) The commands that only read: they change neither the workbook nor a file — the reads (cells, sheets,
 /// finds, lists, inspections, checks) and the moves of the selection, as Excel's own are. The platform lets a planning chat and its
-/// read-only advisor run them. Not the moves to another sheet (sheet.activate, edit.goTo to another sheet's cell): the active sheet
-/// is the workbook's, saved with it.
+/// read-only advisor run them. The active sheet is view state (switching it leaves the workbook as saved), so the moves between
+/// sheets read too. `file.previewHtml` reads only without `path` (with it the page is written to that file: the `params.path` rule).
 pub const READ_COMMANDS: &[&str] = &[
     // reads
     "cell.get", "sheet.read", "sheet.markdown", "file.previewHtml", "document.inspect", "selection.stats", "history.list", "app.commands",
@@ -123,17 +123,17 @@ pub const READ_COMMANDS: &[&str] = &[
     "formulas.errorChecking", "edit.find", "review.listComments", "review.workbookStatistics", "review.checkAccessibility",
     "review.spelling", "review.thesaurus", "data.validate", "insert.chartRecommendations", "pivot.list", "pivot.fields",
     "pivot.fieldList", "slicer.list", "xml.read",
-    // moves of the selection on the active sheet
+    // moves of the selection and between sheets
     "selection.set", "selection.move", "selection.next", "selection.currentRegion", "selection.row", "selection.column",
-    "edit.selectAll", "edit.goToSpecial", "edit.copy",
+    "edit.selectAll", "edit.goTo", "edit.goToSpecial", "edit.copy", "sheet.activate", "sheet.next", "sheet.previous",
 ];
 
 /// (item 29.8) `_meta["whiq/reads_when"]`: the values of an argument with which a call only reads (every value at the path one of
 /// them).
 fn reads_when(name: &str) -> Option<Value> {
     match name {
-        "execute" => Some(json!({"command": READ_COMMANDS})),
-        "batch" => Some(json!({"commands[].command": READ_COMMANDS})),
+        "execute" => Some(json!({"command": READ_COMMANDS, "params.path": [null]})),
+        "batch" => Some(json!({"commands[].command": READ_COMMANDS, "commands[].params.path": [null]})),
         _ => None,
     }
 }

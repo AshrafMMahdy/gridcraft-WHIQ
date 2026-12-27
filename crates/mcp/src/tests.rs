@@ -1366,8 +1366,8 @@ fn the_calls_that_only_read_are_declared_and_change_nothing() {
     let mut s = server();
     let tools = rpc(&mut s, 1, "tools/list", json!({}));
     let def = |n: &str| tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == n).cloned().unwrap();
-    assert_eq!(def("execute")["_meta"]["whiq/reads_when"], json!({"command": crate::agent::READ_COMMANDS}));
-    assert_eq!(def("batch")["_meta"]["whiq/reads_when"], json!({"commands[].command": crate::agent::READ_COMMANDS}));
+    assert_eq!(def("execute")["_meta"]["whiq/reads_when"], json!({"command": crate::agent::READ_COMMANDS, "params.path": [null]}));
+    assert_eq!(def("batch")["_meta"]["whiq/reads_when"], json!({"commands[].command": crate::agent::READ_COMMANDS, "commands[].params.path": [null]}));
     assert!(def("execute")["_meta"]["whiq/files"].is_object(), "the files map stays beside it");
     assert!(def("save")["_meta"].get("whiq/reads_when").is_none());
     structured(&mut s, "execute", json!({"command": "range.setValues", "params": {"range": "A1", "values": [["x", 2], ["y", 3]]}}));
@@ -1378,6 +1378,8 @@ fn the_calls_that_only_read_are_declared_and_change_nothing() {
     assert!(def("execute")["_meta"].get("whiq/writes_when").is_none());
     structured(&mut s, "execute", json!({"command": "cell.set", "params": {"cell": "C1", "input": "=B1+B2"}}));
     structured(&mut s, "execute", json!({"command": "formulas.defineName", "params": {"name": "Total", "refersTo": "=Sheet1!$C$1"}}));
+    structured(&mut s, "execute", json!({"command": "home.insertSheet", "params": {}}));
+    structured(&mut s, "execute", json!({"command": "sheet.activate", "params": {"sheet": "Sheet1"}}));
     structured(&mut s, "save", json!({"path": tmp("reads.xlsx").to_str().unwrap()}));
     // every declared reading command, run as an agent runs it: none touches the workbook (documents_touched is how the server says
     // it did); most run on this workbook (pivot and slicer reads need a PivotTable, the checks a word or an input)
@@ -1393,6 +1395,8 @@ fn the_calls_that_only_read_are_declared_and_change_nothing() {
             "selection.set" => json!({"range": "A1:B2"}),
             "selection.move" => json!({"dr": 1, "dc": 0}),
             "edit.goToSpecial" => json!({"kind": "constants"}),
+            "edit.goTo" => json!({"reference": "Sheet2!B2"}),
+            "sheet.activate" => json!({"sheet": "Sheet2"}),
             _ => json!({}),
         }
     };
@@ -1406,6 +1410,12 @@ fn the_calls_that_only_read_are_declared_and_change_nothing() {
         }
     }
     assert!(failed.len() <= 4, "{failed:#?}");
+    // with `path` the preview is written to a file: that call is not a reading one (the params.path rule above), and it does write
+    let page = tmp("reads-162.html");
+    let _ = std::fs::remove_file(&page);
+    structured(&mut s, "execute", json!({"command": "file.previewHtml", "params": {"path": page.to_str().unwrap()}}));
+    assert!(page.exists(), "previewHtml with path wrote no file");
+    let _ = std::fs::remove_file(&page);
     let st = structured(&mut s, "server_status", json!({}));
     assert!(!st.to_string().contains("\"dirty\":true"), "the workbook reads as changed: {st}");
     let _ = std::fs::remove_file(tmp("reads.xlsx"));
