@@ -43,6 +43,12 @@ mod xlsb;
 mod xml;
 pub use xml::MAX_DEPTH as XML_MAX_DEPTH;
 
+/// A defined name's formula as the file writes it (a long text constant as joined constants that fit), for a caller that
+/// must keep it within Excel's limits.
+pub fn name_formula_for_file(formula: &str) -> String {
+    fmla::text_to_file(formula)
+}
+
 #[cfg(test)]
 mod tests;
 

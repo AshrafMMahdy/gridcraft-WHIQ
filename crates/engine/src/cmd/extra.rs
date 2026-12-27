@@ -706,42 +706,9 @@ const VIEWS_NAME: &str = "_sc_custom_views";
 const SCRIPTS_NAME: &str = "_sc_scripts";
 const WATCH_NAME: &str = "_sc_watch";
 
-/// Workbook-level JSON stored in a hidden defined name (round-trips through XLSX).
+/// Workbook-level JSON stored in hidden defined names (round-trips through XLSX; see `stash`).
 fn stash_get(wb: &Workbook, key: &str) -> Json {
-    wb.names.iter().find(|n| n.name == key).and_then(|n| stash_text(&n.formula)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))
-}
-
-/// WHIQ (point 136): the stored text, one quoted constant or — read back from a file — the pieces the writer joined with `&`
-/// (`("…"&"…")`, a file's text constant holding at most 255 characters), so a recorded script of any length opens again. Read
-/// here, not with the formula parser: the parser refuses a formula over its 8,192-character limit, and a store that did not read
-/// back would be overwritten empty by the next save (review of point 136).
-fn stash_text(formula: &str) -> Option<String> {
-    let body = formula.trim_start();
-    let mut it = body.strip_prefix('=').unwrap_or(body).chars().peekable();
-    let (mut out, mut depth, mut want_text) = (String::new(), 0usize, true);
-    while let Some(c) = it.next() {
-        match c {
-            c if c.is_whitespace() => {}
-            '(' if want_text => depth += 1,
-            ')' if !want_text && depth > 0 => depth -= 1,
-            '&' if !want_text => want_text = true,
-            '"' if want_text => {
-                loop {
-                    match it.next()? {
-                        '"' if it.peek() == Some(&'"') => {
-                            it.next();
-                            out.push('"');
-                        }
-                        '"' => break,
-                        ch => out.push(ch),
-                    }
-                }
-                want_text = false;
-            }
-            _ => return None,
-        }
-    }
-    (!want_text && depth == 0).then_some(out)
+    super::stash::get(wb, key).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))
 }
 
 /// Like `stash_get`, for the name-keyed lists (views, scripts): a stored value that is not a JSON object is treated as empty.
@@ -751,22 +718,19 @@ fn stash_map(wb: &Workbook, key: &str) -> Json {
 }
 
 fn stash_set(wb: &mut Workbook, key: &str, v: &Json) {
-    let text = v.to_string();
-    let formula = format!("\"{}\"", text.replace('"', "\"\""));
-    wb.names.retain(|n| n.name != key);
-    wb.names.push(DefinedName { name: key.into(), scope: None, formula, comment: String::new(), hidden: true });
+    super::stash::set(wb, key, &v.to_string(), "");
 }
 
 /// The Watch Window list isn't an edit (Excel doesn't undo it): undo and redo keep the current
 /// list when they swap in another snapshot of the workbook.
 pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>) {
-    let find = |wb: &Workbook| wb.names.iter().find(|n| n.name == WATCH_NAME).cloned();
+    let find = |wb: &Workbook| wb.names.iter().filter(|n| super::stash::holds(&n.name, WATCH_NAME)).cloned().collect::<Vec<_>>();
     let keep = find(from);
     if keep == find(to) {
         return;
     }
     let wb = std::sync::Arc::make_mut(to);
-    wb.names.retain(|n| n.name != WATCH_NAME);
+    wb.names.retain(|n| !super::stash::holds(&n.name, WATCH_NAME));
     wb.names.extend(keep);
 }
 

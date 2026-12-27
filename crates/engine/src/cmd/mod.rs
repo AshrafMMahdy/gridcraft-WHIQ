@@ -20,6 +20,7 @@ pub mod print;
 pub mod review;
 pub mod sheet;
 pub mod slicer;
+pub(crate) mod stash;
 pub mod solver;
 pub mod spelling;
 pub mod xml;

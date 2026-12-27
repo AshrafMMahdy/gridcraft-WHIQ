@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use gridcraft_calc::Calc;
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{CalcMode, Cell, DefinedName, Sheet, StyleId, Workbook};
+use gridcraft_model::{CalcMode, Cell, Sheet, StyleId, Workbook};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
@@ -399,56 +399,12 @@ pub(crate) struct Scenario {
 }
 
 pub(crate) fn load_scenarios(wb: &Workbook) -> Vec<Scenario> {
-    let Some(n) = wb.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(SCENARIO_NAME)) else { return vec![] };
-    serde_json::from_str(&string_literals(&n.formula)).unwrap_or_default()
-}
-
-/// Concatenates the string literals of a `"a"&"b""c"` formula.
-fn string_literals(f: &str) -> String {
-    let mut out = String::new();
-    let mut it = f.chars().peekable();
-    let mut in_str = false;
-    while let Some(c) = it.next() {
-        if !in_str {
-            if c == '"' {
-                in_str = true;
-            }
-            continue;
-        }
-        if c == '"' {
-            if it.peek() == Some(&'"') {
-                it.next();
-                out.push('"');
-            } else {
-                in_str = false;
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    super::stash::get(wb, SCENARIO_NAME).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 fn store_scenarios(wb: &mut Workbook, list: &[Scenario]) {
-    wb.names.retain(|n| !(n.scope.is_none() && n.name.eq_ignore_ascii_case(SCENARIO_NAME)));
-    if list.is_empty() {
-        return;
-    }
-    let text = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
-    wb.names.push(DefinedName {
-        name: SCENARIO_NAME.into(),
-        scope: None,
-        // Excel caps string literals at 255 characters: store `"…"&"…"` chunks.
-        formula: text
-            .chars()
-            .collect::<Vec<char>>()
-            .chunks(250)
-            .map(|c| format!("\"{}\"", c.iter().collect::<String>().replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join("&"),
-        comment: "GridCraft Scenario Manager data".into(),
-        hidden: true,
-    });
+    let text = if list.is_empty() { String::new() } else { serde_json::to_string(list).unwrap_or_else(|_| "[]".into()) };
+    super::stash::set(wb, SCENARIO_NAME, &text, "GridCraft Scenario Manager data");
 }
 
 fn scenario_json(sc: &Scenario) -> Json {
@@ -1266,10 +1222,9 @@ mod tests {
         let d = s.doc().unwrap();
         assert!(d.wb.names.iter().any(|n| n.name == super::SCENARIO_NAME && n.hidden));
         assert_eq!(super::load_scenarios(&d.wb).len(), 2);
-        // Long data is split into 250-character literals and survives an xlsx round trip.
+        // Long data survives an xlsx round trip (the file writes it as constants Excel takes, joined; past Excel's formula
+        // limit, in further names: stash.rs).
         s.execute("data.scenarioAdd", json!({"name": "Long", "changing": "B2", "values": [1], "comment": "x".repeat(600)})).unwrap();
-        let f = s.doc().unwrap().wb.names.iter().find(|n| n.name == super::SCENARIO_NAME).unwrap().formula.clone();
-        assert!(f.matches("\"&\"").count() >= 2, "{f}");
         let b64 = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap()["base64"].as_str().unwrap().to_string();
         s.execute("file.open", json!({"name": "sc.xlsx", "base64": b64})).unwrap();
         let l = s.execute("data.scenarioManager", json!({})).unwrap();
